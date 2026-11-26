@@ -42,14 +42,14 @@
   }
   async function loadWorkspace(){
     if(!client)return null;
-    const tables=['patients','practitioners','encounters','lab_orders','radiology_orders','services','lab_supplies','lab_supply_movements','transactions','pharmacy_returns','online_orders','cashier_queue'];
+    const tables=['patients','practitioners','encounters','lab_orders','radiology_orders','services','lab_supplies','lab_supply_movements','transactions','pharmacy_returns','diagnostic_refunds','online_orders','cashier_queue'];
     const out={};
     for(const t of tables){const {data,error}=await client.from(t).select('*').order('created_at',{ascending:true});if(error){out[t]=[];continue}out[t]=data||[]}
     try{out.medicines=await fetchMedicineRows()}catch(e){console.warn('Medicine inventory load skipped',e.message);out.medicines=[]}
     const {data:settings,error:se}=await client.from('app_settings').select('*');if(se)throw se;
     const get=(k,fallback)=>settings?.find(x=>x.key===k)?.value||fallback;
     return {
-      patients:out.patients.map(x=>x.data), practitioners:out.practitioners.map(x=>x.data), consultations:out.encounters.map(x=>x.data), labOrders:out.lab_orders.map(x=>x.data), radiologyOrders:out.radiology_orders.map(x=>x.data), services:out.services.map(x=>x.data), inventory:out.medicines.map(x=>x.data), labSupplies:out.lab_supplies.map(x=>x.data), labSupplyMovements:out.lab_supply_movements.map(x=>x.data), transactions:out.transactions.map(x=>x.data), pharmacyReturns:out.pharmacy_returns.map(x=>x.data), onlineOrders:out.online_orders.map(x=>x.data), cashierQueue:(out.cashier_queue||[]).map(x=>({id:x.id,encounterId:x.encounter_local_id,encounter_local_id:x.encounter_local_id,patientId:x.patient_local_id,patient_local_id:x.patient_local_id,patientName:x.patient_name,patient_name:x.patient_name,queueNo:x.queue_no,queue_no:x.queue_no,doctorName:x.doctor_name,doctor_name:x.doctor_name,specialty:x.specialty,pfAmount:Number(x.pf_amount||0),pf_amount:Number(x.pf_amount||0),billingInstruction:x.billing_instruction,billing_instruction:x.billing_instruction,labItems:x.lab_items||[],lab_items:x.lab_items||[],labAmount:Number(x.lab_amount||0),lab_amount:Number(x.lab_amount||0),totalDue:Number(x.total_due||0),total_due:Number(x.total_due||0),status:x.status,transactionId:x.transaction_local_id,createdAt:x.created_at})), clinic:get('clinic',{}), pharmacyEntity:get('pharmacyEntity',{}), meta:get('meta',{}), audit:[]
+      patients:out.patients.map(x=>x.data), practitioners:out.practitioners.map(x=>x.data), consultations:out.encounters.map(x=>x.data), labOrders:out.lab_orders.map(x=>x.data), radiologyOrders:out.radiology_orders.map(x=>x.data), services:out.services.map(x=>x.data), inventory:out.medicines.map(x=>x.data), labSupplies:out.lab_supplies.map(x=>x.data), labSupplyMovements:out.lab_supply_movements.map(x=>x.data), transactions:out.transactions.map(x=>x.data), pharmacyReturns:out.pharmacy_returns.map(x=>x.data), diagnosticRefunds:(out.diagnostic_refunds||[]).map(x=>x.data), onlineOrders:out.online_orders.map(x=>x.data), cashierQueue:(out.cashier_queue||[]).map(x=>({id:x.id,encounterId:x.encounter_local_id,encounter_local_id:x.encounter_local_id,patientId:x.patient_local_id,patient_local_id:x.patient_local_id,patientName:x.patient_name,patient_name:x.patient_name,queueNo:x.queue_no,queue_no:x.queue_no,doctorName:x.doctor_name,doctor_name:x.doctor_name,specialty:x.specialty,pfAmount:Number(x.pf_amount||0),pf_amount:Number(x.pf_amount||0),billingInstruction:x.billing_instruction,billing_instruction:x.billing_instruction,labItems:x.lab_items||[],lab_items:x.lab_items||[],labAmount:Number(x.lab_amount||0),lab_amount:Number(x.lab_amount||0),totalDue:Number(x.total_due||0),total_due:Number(x.total_due||0),status:x.status,transactionId:x.transaction_local_id,createdAt:x.created_at})), clinic:get('clinic',{}), pharmacyEntity:get('pharmacyEntity',{}), meta:get('meta',{}), audit:[]
     };
   }
   async function upsertRows(table,rows,options={}){
@@ -103,14 +103,14 @@
       await full('patients',db.patients); await full('practitioners',db.practitioners); await full('encounters',db.consultations);
       await full('lab_orders',db.labOrders); await full('radiology_orders',db.radiologyOrders); await full('services',db.services);
       await full('medicines',db.inventory); await full('lab_supplies',db.labSupplies); await full('lab_supply_movements',db.labSupplyMovements);
-      await full('transactions',db.transactions); await full('pharmacy_returns',db.pharmacyReturns); await syncStoreCatalog(db.inventory);
+      await full('transactions',db.transactions); await full('pharmacy_returns',db.pharmacyReturns); await insertOnly('diagnostic_refunds',db.diagnosticRefunds||[]); await syncStoreCatalog(db.inventory);
       for(const [key,value] of Object.entries({clinic:db.clinic,pharmacyEntity:db.pharmacyEntity,meta:db.meta})){
         const {error}=await client.from('app_settings').upsert({key,value},{onConflict:'key'}); if(error)console.warn('Settings sync skipped',key,error.message);
       }
     }else if(appRole==='Receptionist'){
-      await full('patients',db.patients); await insertOnly('encounters',db.consultations); await insertOnly('lab_orders',db.labOrders); await insertOnly('radiology_orders',db.radiologyOrders);
+      await full('patients',db.patients); await insertOnly('encounters',db.consultations);
     }else if(appRole==='Physician'){
-      await full('encounters',db.consultations); await insertOnly('lab_orders',db.labOrders); await insertOnly('radiology_orders',db.radiologyOrders);
+      // Physician writes use savePaperConsultation only; never sync orders or other encounters.
     }else if(appRole==='Medical Technologist'){
       await full('lab_orders',db.labOrders); await full('lab_supplies',db.labSupplies); await full('lab_supply_movements',db.labSupplyMovements);
     }else if(appRole==='Radiologic Technologist'||appRole==='Radiologist'){
@@ -120,10 +120,25 @@
     }else if(appRole==='Pharmacy Assistant'){
       await syncStockQuantities(db.inventory); await insertOnly('transactions',db.transactions); await insertOnly('pharmacy_returns',db.pharmacyReturns);
     }else if(appRole==='Cashier'){
-      await full('transactions',db.transactions);
+      await full('transactions',db.transactions); await insertOnly('diagnostic_refunds',db.diagnosticRefunds||[]);
     }
     if(action){const {error}=await client.from('audit_logs').insert({action,actor_role:appRole});if(error)console.warn('Audit sync failed',error.message)}
     status.lastSync=new Date().toISOString(); status.error=null;
+  }
+  async function savePaperConsultation(localId,patch){
+    if(!client)throw new Error('Backend not connected.');
+    const {data,error}=await client.rpc('accu_save_paper_consultation',{p_local_id:localId,p_patch:patch});
+    if(error)throw error;return data;
+  }
+  async function insertPaperOrder(table,order){
+    if(!client||!['lab_orders','radiology_orders'].includes(table))throw new Error('Invalid order table.');
+    const {error}=await client.from(table).insert({local_id:order.id,stable_uuid:order.uuid,data:order});
+    if(error)throw error;
+  }
+  async function loadPhysicianClinical(){
+    if(!client||status.profile?.role!=='Physician')throw new Error('Physician sign-in required.');
+    const tables={patients:'patients',consultations:'encounters',labOrders:'lab_orders',radiologyOrders:'radiology_orders',practitioners:'practitioners'};
+    const out={};await Promise.all(Object.entries(tables).map(async ([key,table])=>{const {data,error}=await client.from(table).select('data');if(error)throw error;out[key]=(data||[]).map(r=>r.data);}));return out;
   }
   async function listProfiles(){
     if(!client)return [];
@@ -259,5 +274,5 @@
     return communicationsChannel;
   }
   async function unsubscribeCommunications(){if(client&&communicationsChannel){await client.removeChannel(communicationsChannel);communicationsChannel=null}}
-  window.ACCUBackend={configured,client,status,getProfile,signIn,signOut,loadWorkspace,syncWorkspace,listProfiles,createStaffUser,resetStaffPassword,updateStaffProfile,changeOwnPassword,updateOnlineOrderState,refreshPharmacyState,updateConsultQueue,updateConsultIntake,doctorReadyForPatient,markCashierQueuePaid,loadCashierQueue,loadAuthActivity,sendPatientResult,loadCommunications,loadMessageRecipients,markNotificationRead,markAllNotificationsRead,sendInternalMessage,sendDepartmentMessage,subscribeCommunications,unsubscribeCommunications};
+  window.ACCUBackend={configured,client,status,getProfile,signIn,signOut,loadWorkspace,syncWorkspace,savePaperConsultation,insertPaperOrder,loadPhysicianClinical,listProfiles,createStaffUser,resetStaffPassword,updateStaffProfile,changeOwnPassword,updateOnlineOrderState,refreshPharmacyState,updateConsultQueue,updateConsultIntake,doctorReadyForPatient,markCashierQueuePaid,loadCashierQueue,loadAuthActivity,sendPatientResult,loadCommunications,loadMessageRecipients,markNotificationRead,markAllNotificationsRead,sendInternalMessage,sendDepartmentMessage,subscribeCommunications,unsubscribeCommunications};
 })();
