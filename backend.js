@@ -40,16 +40,34 @@
     if(error)throw error;
     return data||[];
   }
+  const mapPatient=r=>({...r.data,mrn:r.mrn||''});
+  const mapEncounter=r=>({...r.data,encounterNo:r.encounter_no||''});
+  async function pagedRows(table,select='*'){
+    const out=[];for(let start=0;;start+=200){const {data,error}=await client.from(table).select(select).order('local_id').range(start,start+199);if(error)throw error;out.push(...(data||[]));if((data||[]).length<200)return out;}
+  }
+  async function loadPatientDirectory(){if(!status.user)throw new Error('Sign in required.');return (await pagedRows('patients','data,mrn')).map(mapPatient);}
+  async function lookupPatientMrn(mrn){if(!status.user)throw new Error('Sign in required.');const {data,error}=await client.from('patients').select('data,mrn').eq('mrn',mrn).maybeSingle();if(error)throw error;return data?mapPatient(data):null;}
+  async function identityAudit(action){try{const {error}=await client.from('audit_logs').insert({action,actor_role:status.profile?.role});if(error)console.warn('Identity audit skipped',error.message);}catch(e){console.warn('Identity audit skipped',e.message);}}
+  async function savePatientIdentity(id,values,existing=false){
+    if(!status.user||!['Administrator','Receptionist'].includes(status.profile?.role))throw new Error('Registration access denied.');
+    if(existing){const {data,error}=await client.rpc('accu_update_patient_demographics',{p_id:id,p_fields:values}).single();if(error)throw error;await identityAudit('Updated patient '+id);return mapPatient(data);}
+    const uuid=crypto.randomUUID();const record={...values,id,uuid,identifiers:[{system:'urn:accu:patient-id',value:id}]};
+    const {data,error}=await client.from('patients').insert({local_id:id,stable_uuid:uuid,data:record}).select('data,mrn').single();if(error)throw error;await identityAudit('Registered patient '+data.mrn);return mapPatient(data);
+  }
+  async function createEncounterIdentity(record){
+    if(!status.user||!['Administrator','Receptionist'].includes(status.profile?.role))throw new Error('Registration access denied.');
+    const {data,error}=await client.from('encounters').insert({local_id:record.id,stable_uuid:record.uuid,data:record}).select('data,encounter_no').single();if(error)throw error;await identityAudit('Created encounter '+data.encounter_no);return mapEncounter(data);
+  }
   async function loadWorkspace(){
     if(!client)return null;
     const tables=['patients','practitioners','encounters','lab_orders','radiology_orders','services','lab_supplies','lab_supply_movements','transactions','pharmacy_returns','diagnostic_refunds','online_orders','cashier_queue'];
     const out={};
-    for(const t of tables){const {data,error}=await client.from(t).select('*').order('created_at',{ascending:true});if(error){out[t]=[];continue}out[t]=data||[]}
+    for(const t of tables){if(t==='patients'||t==='encounters'){out[t]=await pagedRows(t);continue;}const {data,error}=await client.from(t).select('*').order('created_at',{ascending:true});if(error){out[t]=[];continue}out[t]=data||[]}
     try{out.medicines=await fetchMedicineRows()}catch(e){console.warn('Medicine inventory load skipped',e.message);out.medicines=[]}
     const {data:settings,error:se}=await client.from('app_settings').select('*');if(se)throw se;
     const get=(k,fallback)=>settings?.find(x=>x.key===k)?.value||fallback;
     return {
-      patients:out.patients.map(x=>x.data), practitioners:out.practitioners.map(x=>x.data), consultations:out.encounters.map(x=>x.data), labOrders:out.lab_orders.map(x=>x.data), radiologyOrders:out.radiology_orders.map(x=>x.data), services:out.services.map(x=>x.data), inventory:out.medicines.map(x=>x.data), labSupplies:out.lab_supplies.map(x=>x.data), labSupplyMovements:out.lab_supply_movements.map(x=>x.data), transactions:out.transactions.map(x=>x.data), pharmacyReturns:out.pharmacy_returns.map(x=>x.data), diagnosticRefunds:(out.diagnostic_refunds||[]).map(x=>x.data), onlineOrders:out.online_orders.map(x=>x.data), cashierQueue:(out.cashier_queue||[]).map(x=>({id:x.id,encounterId:x.encounter_local_id,encounter_local_id:x.encounter_local_id,patientId:x.patient_local_id,patient_local_id:x.patient_local_id,patientName:x.patient_name,patient_name:x.patient_name,queueNo:x.queue_no,queue_no:x.queue_no,doctorName:x.doctor_name,doctor_name:x.doctor_name,specialty:x.specialty,pfAmount:Number(x.pf_amount||0),pf_amount:Number(x.pf_amount||0),billingInstruction:x.billing_instruction,billing_instruction:x.billing_instruction,labItems:x.lab_items||[],lab_items:x.lab_items||[],labAmount:Number(x.lab_amount||0),lab_amount:Number(x.lab_amount||0),totalDue:Number(x.total_due||0),total_due:Number(x.total_due||0),status:x.status,transactionId:x.transaction_local_id,createdAt:x.created_at})), clinic:get('clinic',{}), pharmacyEntity:get('pharmacyEntity',{}), meta:get('meta',{}), audit:[]
+      patients:out.patients.map(mapPatient), practitioners:out.practitioners.map(x=>x.data), consultations:out.encounters.map(mapEncounter), labOrders:out.lab_orders.map(x=>x.data), radiologyOrders:out.radiology_orders.map(x=>x.data), services:out.services.map(x=>x.data), inventory:out.medicines.map(x=>x.data), labSupplies:out.lab_supplies.map(x=>x.data), labSupplyMovements:out.lab_supply_movements.map(x=>x.data), transactions:out.transactions.map(x=>x.data), pharmacyReturns:out.pharmacy_returns.map(x=>x.data), diagnosticRefunds:(out.diagnostic_refunds||[]).map(x=>x.data), onlineOrders:out.online_orders.map(x=>x.data), cashierQueue:(out.cashier_queue||[]).map(x=>({id:x.id,encounterId:x.encounter_local_id,encounter_local_id:x.encounter_local_id,patientId:x.patient_local_id,patient_local_id:x.patient_local_id,patientName:x.patient_name,patient_name:x.patient_name,queueNo:x.queue_no,queue_no:x.queue_no,doctorName:x.doctor_name,doctor_name:x.doctor_name,specialty:x.specialty,pfAmount:Number(x.pf_amount||0),pf_amount:Number(x.pf_amount||0),billingInstruction:x.billing_instruction,billing_instruction:x.billing_instruction,labItems:x.lab_items||[],lab_items:x.lab_items||[],labAmount:Number(x.lab_amount||0),lab_amount:Number(x.lab_amount||0),totalDue:Number(x.total_due||0),total_due:Number(x.total_due||0),status:x.status,transactionId:x.transaction_local_id,createdAt:x.created_at})), clinic:get('clinic',{}), pharmacyEntity:get('pharmacyEntity',{}), meta:get('meta',{}), audit:[]
     };
   }
   async function upsertRows(table,rows,options={}){
@@ -100,7 +118,8 @@
     const insertOnly=(table,arr)=>upsertRows(table,rows(arr),{ignoreDuplicates:true});
 
     if(appRole==='Administrator'){
-      await full('patients',db.patients); await full('practitioners',db.practitioners); await full('encounters',db.consultations);
+      // Patients and encounters are saved individually by their authorized workflows.
+      await full('practitioners',db.practitioners);
       await full('lab_orders',db.labOrders); await full('radiology_orders',db.radiologyOrders); await full('services',db.services);
       await full('medicines',db.inventory); await full('lab_supplies',db.labSupplies); await full('lab_supply_movements',db.labSupplyMovements);
       await full('transactions',db.transactions); await full('pharmacy_returns',db.pharmacyReturns); await insertOnly('diagnostic_refunds',db.diagnosticRefunds||[]); await syncStoreCatalog(db.inventory);
@@ -108,7 +127,7 @@
         const {error}=await client.from('app_settings').upsert({key,value},{onConflict:'key'}); if(error)console.warn('Settings sync skipped',key,error.message);
       }
     }else if(appRole==='Receptionist'){
-      await full('patients',db.patients); await insertOnly('encounters',db.consultations);
+      // Patient registration, encounter creation and queue updates are direct database writes.
     }else if(appRole==='Physician'){
       // Physician writes use savePaperConsultation only; never sync orders or other encounters.
     }else if(appRole==='Medical Technologist'){
@@ -128,16 +147,16 @@
   async function loadPatientEmr(patientId){
     if(!client||!status.user||!['Administrator','Physician','Receptionist','Radiologist'].includes(status.profile?.role))throw new Error('Patient record access denied.');
     const role=status.profile.role,uid=status.user.id,clinical=['Administrator','Physician'].includes(role);
-    const p=await client.from('patients').select('data').eq('local_id',patientId).maybeSingle();if(p.error)throw p.error;if(!p.data)throw new Error('Patient not found or not assigned to your account.');
+    const p=await client.from('patients').select('data,mrn').eq('local_id',patientId).maybeSingle();if(p.error)throw p.error;if(!p.data)throw new Error('Patient not found or not assigned to your account.');
     async function rows(table,key,select,order){const all=[];for(let start=0;;start+=200){const {data,error}=await client.from(table).select(select).eq(key,patientId).order(order,{ascending:true}).range(start,start+199);if(error)throw error;all.push(...(data||[]));if((data||[]).length<200)break;}return all;}
     const [c,l,r,n,h]=await Promise.all([
-      rows('encounters','data->>patientId','data','local_id'),rows('lab_orders','data->>patientId','data','local_id'),rows('radiology_orders','data->>patientId','data','local_id'),
+      rows('encounters','data->>patientId','data,encounter_no','local_id'),rows('lab_orders','data->>patientId','data','local_id'),rows('radiology_orders','data->>patientId','data','local_id'),
       clinical?rows('emr_encounter_notes','patient_local_id','*','encounter_local_id'):[],clinical?rows('emr_patient_histories','patient_local_id','*','practitioner_local_id'):[]
     ]);
     if(status.user?.id!==uid||status.profile?.role!==role)throw new Error('Session changed. Sign in again.');
-    const byDate=(a,b)=>String(b.date||'').localeCompare(String(a.date||''));const consultations=c.map(x=>x.data).sort(byDate);
+    const byDate=(a,b)=>String(b.date||'').localeCompare(String(a.date||''));const consultations=c.map(mapEncounter).sort(byDate);
     if(role==='Physician'&&!consultations.length)throw new Error('Patient is not assigned to your account.');
-    return {patient:p.data.data,consultations,labs:l.map(x=>x.data).sort(byDate),rads:r.map(x=>x.data).sort(byDate),notes:n,histories:h};
+    return {patient:mapPatient(p.data),consultations,labs:l.map(x=>x.data).sort(byDate),rads:r.map(x=>x.data).sort(byDate),notes:n,histories:h};
   }
   async function saveEmrEncounter(id,notes,revision,completion){
     if(!client)throw new Error('Backend not connected.');const {data,error}=await client.rpc('accu_save_emr_encounter',{p_encounter:id,p_notes:notes,p_revision:revision,p_completion:completion});if(error)throw error;return data;
@@ -158,7 +177,7 @@
   async function loadPhysicianClinical(){
     if(!client||status.profile?.role!=='Physician')throw new Error('Physician sign-in required.');
     const tables={patients:'patients',consultations:'encounters',labOrders:'lab_orders',radiologyOrders:'radiology_orders',practitioners:'practitioners'};
-    const out={};await Promise.all(Object.entries(tables).map(async ([key,table])=>{const {data,error}=await client.from(table).select('data');if(error)throw error;out[key]=(data||[]).map(r=>r.data);}));return out;
+    const out={};await Promise.all(Object.entries(tables).map(async ([key,table])=>{const data=await pagedRows(table,table==='patients'?'data,mrn':table==='encounters'?'data,encounter_no':'data');out[key]=data.map(table==='patients'?mapPatient:table==='encounters'?mapEncounter:r=>r.data);}));return out;
   }
   async function listProfiles(){
     if(!client)return [];
@@ -167,6 +186,31 @@
       .order('full_name',{ascending:true});
     if(error)throw error;
     return data||[];
+  }
+  async function listPhysicianDirectory(){
+    if(!client||status.profile?.role!=='Administrator')throw new Error('Administrator access required.');
+    return (await pagedRows('practitioners','local_id,data')).map(r=>({...r.data,id:r.local_id}));
+  }
+  async function savePhysicianAssignment(id,fields){
+    if(!client||status.profile?.role!=='Administrator')throw new Error('Administrator access required.');
+    if(!['OB-GYNE','Pediatrics','Internal Medicine'].includes(fields.specialty)||!fields.name)throw new Error('Invalid physician specialty or name.');
+    const [directory,profiles]=await Promise.all([listPhysicianDirectory(),listProfiles()]);
+    const uid=fields.userId||'';
+    if(uid&&!profiles.some(p=>p.user_id===uid&&p.role==='Physician'))throw new Error('Select a valid physician login.');
+    if(uid&&directory.some(p=>p.id!==id&&p.userId===uid))throw new Error('This login already belongs to another physician directory entry.');
+    let result;
+    if(id){
+      const {data:old,error:readError}=await client.from('practitioners').select('data').eq('local_id',id).single();if(readError)throw readError;
+      if(old.data.role!=='Physician'||(old.data.userId&&old.data.userId!==uid))throw new Error('Existing physician login links cannot be reassigned here.');
+      const updated={...old.data,...fields,id};
+      result=await client.from('practitioners').update({data:updated,updated_at:new Date().toISOString()}).eq('local_id',id).eq('data',JSON.stringify(old.data)).select('data,local_id').single();
+    }else{
+      const uuid=crypto.randomUUID(),localId='PRAC-'+uuid;const record={...fields,id:localId,uuid,codeSystem:'',code:''};
+      result=await client.from('practitioners').insert({local_id:localId,stable_uuid:uuid,data:record}).select('data,local_id').single();
+    }
+    if(result.error)throw result.error;
+    await identityAudit('Updated physician directory '+result.data.local_id);
+    return {...result.data.data,id:result.data.local_id};
   }
   async function invokeStaffManager(payload){
     if(!client)throw new Error('Supabase is not configured.');
@@ -294,5 +338,5 @@
     return communicationsChannel;
   }
   async function unsubscribeCommunications(){if(client&&communicationsChannel){await client.removeChannel(communicationsChannel);communicationsChannel=null}}
-  window.ACCUBackend={configured,client,status,getProfile,signIn,signOut,loadWorkspace,syncWorkspace,loadPatientEmr,saveEmrEncounter,saveEmrHistory,savePaperConsultation,insertPaperOrder,loadPhysicianClinical,listProfiles,createStaffUser,resetStaffPassword,updateStaffProfile,changeOwnPassword,updateOnlineOrderState,refreshPharmacyState,updateConsultQueue,updateConsultIntake,doctorReadyForPatient,markCashierQueuePaid,loadCashierQueue,loadAuthActivity,sendPatientResult,loadCommunications,loadMessageRecipients,markNotificationRead,markAllNotificationsRead,sendInternalMessage,sendDepartmentMessage,subscribeCommunications,unsubscribeCommunications};
+  window.ACCUBackend={configured,client,status,getProfile,signIn,signOut,loadWorkspace,syncWorkspace,loadPatientDirectory,lookupPatientMrn,savePatientIdentity,createEncounterIdentity,loadPatientEmr,saveEmrEncounter,saveEmrHistory,savePaperConsultation,insertPaperOrder,loadPhysicianClinical,listProfiles,listPhysicianDirectory,savePhysicianAssignment,createStaffUser,resetStaffPassword,updateStaffProfile,changeOwnPassword,updateOnlineOrderState,refreshPharmacyState,updateConsultQueue,updateConsultIntake,doctorReadyForPatient,markCashierQueuePaid,loadCashierQueue,loadAuthActivity,sendPatientResult,loadCommunications,loadMessageRecipients,markNotificationRead,markAllNotificationsRead,sendInternalMessage,sendDepartmentMessage,subscribeCommunications,unsubscribeCommunications};
 })();
