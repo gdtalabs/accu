@@ -78,6 +78,7 @@
     if(!code) return;
     if(!isPharmacyPosVisible() || currentSaleEntity()!=='pharmacy' || !can('checkout') || document.querySelector('#modalRoot .modal-backdrop')) return;
     const input=scannerInput(); if(input) input.value='';
+    if(code.replace(/\s+/g,'').toUpperCase()==='WALAYBARCODE'){toast('Missing barcode. Ask the pharmacist to assign or generate a code.','warn');return;}
     // Only the actual barcode is authoritative. Never match product names or SKU fragments.
     const matches=(db.inventory||[]).filter(p=>String(p.barcode??'').trim()===code);
     if(matches.length!==1){toast(matches.length?`Duplicate barcode ${code}. Ask the pharmacist to resolve it.`:`No product found for barcode ${code}.`,matches.length?'warn':'error');return;}
