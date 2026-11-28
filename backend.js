@@ -125,6 +125,26 @@
     if(action){const {error}=await client.from('audit_logs').insert({action,actor_role:appRole});if(error)console.warn('Audit sync failed',error.message)}
     status.lastSync=new Date().toISOString(); status.error=null;
   }
+  async function loadPatientEmr(patientId){
+    if(!client||!status.user||!['Administrator','Physician','Receptionist','Radiologist'].includes(status.profile?.role))throw new Error('Patient record access denied.');
+    const role=status.profile.role,uid=status.user.id,clinical=['Administrator','Physician'].includes(role);
+    const p=await client.from('patients').select('data').eq('local_id',patientId).maybeSingle();if(p.error)throw p.error;if(!p.data)throw new Error('Patient not found or not assigned to your account.');
+    async function rows(table,key,select,order){const all=[];for(let start=0;;start+=200){const {data,error}=await client.from(table).select(select).eq(key,patientId).order(order,{ascending:true}).range(start,start+199);if(error)throw error;all.push(...(data||[]));if((data||[]).length<200)break;}return all;}
+    const [c,l,r,n,h]=await Promise.all([
+      rows('encounters','data->>patientId','data','local_id'),rows('lab_orders','data->>patientId','data','local_id'),rows('radiology_orders','data->>patientId','data','local_id'),
+      clinical?rows('emr_encounter_notes','patient_local_id','*','encounter_local_id'):[],clinical?rows('emr_patient_histories','patient_local_id','*','practitioner_local_id'):[]
+    ]);
+    if(status.user?.id!==uid||status.profile?.role!==role)throw new Error('Session changed. Sign in again.');
+    const byDate=(a,b)=>String(b.date||'').localeCompare(String(a.date||''));const consultations=c.map(x=>x.data).sort(byDate);
+    if(role==='Physician'&&!consultations.length)throw new Error('Patient is not assigned to your account.');
+    return {patient:p.data.data,consultations,labs:l.map(x=>x.data).sort(byDate),rads:r.map(x=>x.data).sort(byDate),notes:n,histories:h};
+  }
+  async function saveEmrEncounter(id,notes,revision,completion){
+    if(!client)throw new Error('Backend not connected.');const {data,error}=await client.rpc('accu_save_emr_encounter',{p_encounter:id,p_notes:notes,p_revision:revision,p_completion:completion});if(error)throw error;return data;
+  }
+  async function saveEmrHistory(id,history,revision){
+    if(!client)throw new Error('Backend not connected.');const {data,error}=await client.rpc('accu_save_emr_history',{p_encounter:id,p_history:history,p_revision:revision});if(error)throw error;return data;
+  }
   async function savePaperConsultation(localId,patch){
     if(!client)throw new Error('Backend not connected.');
     const {data,error}=await client.rpc('accu_save_paper_consultation',{p_local_id:localId,p_patch:patch});
@@ -274,5 +294,5 @@
     return communicationsChannel;
   }
   async function unsubscribeCommunications(){if(client&&communicationsChannel){await client.removeChannel(communicationsChannel);communicationsChannel=null}}
-  window.ACCUBackend={configured,client,status,getProfile,signIn,signOut,loadWorkspace,syncWorkspace,savePaperConsultation,insertPaperOrder,loadPhysicianClinical,listProfiles,createStaffUser,resetStaffPassword,updateStaffProfile,changeOwnPassword,updateOnlineOrderState,refreshPharmacyState,updateConsultQueue,updateConsultIntake,doctorReadyForPatient,markCashierQueuePaid,loadCashierQueue,loadAuthActivity,sendPatientResult,loadCommunications,loadMessageRecipients,markNotificationRead,markAllNotificationsRead,sendInternalMessage,sendDepartmentMessage,subscribeCommunications,unsubscribeCommunications};
+  window.ACCUBackend={configured,client,status,getProfile,signIn,signOut,loadWorkspace,syncWorkspace,loadPatientEmr,saveEmrEncounter,saveEmrHistory,savePaperConsultation,insertPaperOrder,loadPhysicianClinical,listProfiles,createStaffUser,resetStaffPassword,updateStaffProfile,changeOwnPassword,updateOnlineOrderState,refreshPharmacyState,updateConsultQueue,updateConsultIntake,doctorReadyForPatient,markCashierQueuePaid,loadCashierQueue,loadAuthActivity,sendPatientResult,loadCommunications,loadMessageRecipients,markNotificationRead,markAllNotificationsRead,sendInternalMessage,sendDepartmentMessage,subscribeCommunications,unsubscribeCommunications};
 })();
