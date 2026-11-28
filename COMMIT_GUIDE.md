@@ -1,26 +1,34 @@
-# ACCU — Patient Records & Lightweight EMR
+# ACCU — Pharmacy Barcode Management (after EMR migration 11)
 
-## Installation
-This patch is based on the November 26 Paper Request & Physician Privacy frontend and the subsequently successful corrected database migration. Back up the database; test on staging/dummy records before real use.
+This patch is based on the ACCU EMR & Patient Records build. It is not a full reinstall. It preserves your existing config, store, clinical features, sounds, styles and receipt add-on.
 
-1. In Supabase SQL Editor, open a new query and run `supabase/11_patient_emr.sql` once. It checks prerequisites and creates two private tables and restricted save functions. Expect the final row to name both tables and the save function. If it fails, stop and send the exact error; do not rerun the old schema.
-2. In GitHub/Vercel, replace `app.js`, `backend.js`, and `service-worker.js`. Preserve any manual changes to those files made after the November 26 patch. Do not replace `config.js`, `index.html`, `style.css`, existing sounds, barcode/58mm print add-ons, splash or store files. No new Edge Function is required.
-3. Deploy; close and reopen the installed PWA, or hard refresh the browser. Link each physician login to exactly one active Physician Directory entry and confirm patient assignments.
+## 1. Supabase first
+Back up your database. Open SQL Editor > New query and run `supabase/12_pharmacy_barcodes.sql` in full. It checks for the existing medicines and audit_logs tables and current_app_role function; it does not create missing clinic tables or alter patients. Do not rerun the old full schema. The migration creates a sequence, guarded barcode updates, and a role-restricted barcode RPC. Existing barcodes, including existing duplicates, are preserved. New assignments cannot duplicate another row. Barcode edits on existing inventory records now go through Barcode Management; generic inventory sync preserves existing barcode values rather than overwriting them. New products may still have a manufacturer barcode entered during creation. For live production, test with a staging project first.
 
-## What is new
-- Patients → Open Record: Overview, Medical History (clinical roles), Consultations, Lab Results, Radiology. Refresh Record reloads authorized data from Supabase. The record references the original patient and diagnostic orders; it does not duplicate results.
-- Released lab orders display analytes, values, units, reference ranges, abnormal flags and the existing result note; unreleased orders show status. Final radiology reports display findings and impression; images/PDF attachments are not implemented by this patch.
-- Optional SOAP-style HPI, exam, assessment, management and follow-up, plus collapsible specialty fields. Save Notes Only does not complete the encounter; Complete Consultation preserves the existing PF/disposition handoff. Paper tests and prescriptions remain on paper, with staff encoding diagnostic requests. No new digital request creation for physicians.
-- Medical history (allergies, medical/surgical history, medicines, family/social history) is private to each assigned physician and authorized Administrator, not copied into the shared patient demographic row. Histories are doctor-specific, not a shared cross-specialist chart. New notes and history use RLS, explicit authenticated RPC checks and revision checks to prevent conflicting saves. The administrator retains clinical access consistent with the current application role.
-- Reception can enter guardian and emergency contact. Their patient record shows demographics, intake and order status, not the new notes, histories or result details in this UI.
+## 2. GitHub / Vercel
+Replace these three root files from the ZIP:
+- app.js
+- pharmacy-barcode.js
+- service-worker.js
 
-## Important limits
-Existing legacy assessment fields and diagnostic results are still in the earlier shared JSON tables; this patch does not claim to secure every legacy field from all nonclinical API users. New clinical notes are stored separately. Legacy assessment text is retained and shown as a fallback when no private note exists; it is not deleted or migrated by this patch. Test the earlier RLS policies directly before using real patient data. Historical assignments count for physician access under the existing policy; finalized diagnostics for a patient with an assigned encounter can be viewed by that physician. This patch does not implement FHIR export of the new private note/history tables or signed document/image attachments. Results are as recorded by diagnostic staff, not independently validated by software. Existing paper request and billing behavior remain unchanged.
+Keep your working config.js, backend.js, index.html, style.css, sounds, icons, splash loader, online store and pharmacy-58mm-receipt.js. No Edge Function changes. Your existing index.html should load pharmacy-barcode.js after app.js (add the following only if missing):
 
-## Acceptance tests
-- Use two dummy physician accounts (including same specialty), each linked to a different active directory entry. Assign a separate dummy patient to each. Check both patient record UI and authenticated API access to other doctor's notes/history/encounter and diagnostics; expect no cross-patient access. Test Reception/Cashier/anonymous direct selects on new tables; expect denial or zero rows.
-- Save optional notes without completing. Reopen; verify persistence and no cashier handoff. Complete with a PF and next destination; verify one handoff and no automatic diagnostic order. Reopen completed record and edit notes without billing again. Try saving stale note revisions from two sessions; expect stale save rejected.
-- Encode a dummy paper lab request under Reception/Lab; record values and release. Open patient's Lab Results and verify data, flags and units. Before release, the patient-record UI must show only status. Repeat for radiology. Confirm correct patient IDs, with no duplicated result entry.
-- Verify Reception queue, notifications both ways, pharmacy POS/58mm/barcode and refunds still work. No real patient data until migration, access and workflow checks pass.
+```html
+<script src="app.js"></script>
+<script src="pharmacy-barcode.js"></script>
+```
 
-Validation performed: JavaScript syntax, isolated result-rendering tests, draft/complete handler static check and archive integrity. Chromium headless startup did not complete in this environment; no browser end-to-end test or live PostgreSQL/Supabase migration execution was possible. The SQL is intended for the known previous ACCU schema; verify in staging. This is not a complete security or regulatory audit.
+Commit, deploy, close/reopen the installed app or hard refresh. Refresh other POS devices after assigning new codes so they load the latest inventory. The service-worker version is bumped to refresh static assets. Do not enter real patients or complete test sales to test barcodes.
+
+## 3. Staff workflow
+Sign in as Administrator or Pharmacist > Pharmacy > Barcode Management. Pharmacy Assistant can scan in POS, but cannot generate or edit barcode master data. The page offers missing/assigned/all/duplicate filters and product/batch/barcode search.
+
+- For a product with an existing manufacturer code, select Scan / assign, scan the selling unit's packaging, then Save Barcode. Do not generate a new code first. Existing product codes are edited in Barcode Management, not the general product editor.
+- For a loose or unlabelled item, click Generate. The server assigns an internal code such as ACCU00000001, avoiding already-used values.
+- For many unlabelled items, select the records and Generate selected missing, or Generate all missing (up to 500 per operation). Confirm only after encoding available manufacturer codes. After generation the new labels are selected for printing. If more than 500 remain, repeat the next batch. Existing codes are never replaced by bulk generation.
+- Filter Duplicates to review existing duplicate codes. Resolve intentionally by assigning a different selling-unit/batch code or separately labelling rows; do not delete stock records. Existing shared manufacturer codes are not automatically merged. The POS blocks duplicate matches rather than choosing the wrong batch. This system currently labels individual inventory rows (which can be separate batches), not an automatic multi-batch product master/FEFO allocator. If multiple batches share the same manufacturer code, use separate internal labels for the bins after review.
+- Select rows and Print A4 labels or Print 58 mm labels. Single-label Print label opens A4. Print at actual size/100%, headers and footers off. For 58 mm, select the thermal printer and 58 mm roll in the driver; the label content is 48 mm wide. Longer codes may require A4. Use ordinary thermal paper for shelf/bin slips, not adhesive stickers unless the printer supports those. A4 adhesive sheets may be cut along the dashed guides; layout is not matched to a particular pre-cut label-sheet brand.
+- Test: Pharmacy POS > Barcode Scanner. Click the field, scan a saved label, confirm exact product and quantity. Repeat a scan to increment quantity. Clear the test cart; do not finalize a real sale. The scanner blocks ambiguous, missing, expired or insufficient-stock records based on loaded inventory. Stock validation at checkout remains the existing system's responsibility.
+
+## Validation / limitations
+Node syntax checks passed for the three JS files. A Chromium mock test exercised the actual new barcode manager and scanner functions: bulk generation response, SVG Code 128 pattern and checksum, exact matching, repeated scan, duplicate and stock-limit blocking. The test used a mock Supabase response; live database migration, actual printer and physical USB scanner were not tested. Generated labels use Code 128 set B with a 0.25 mm module and 10-module quiet zones. Actual scan quality depends on printer resolution, scaling and paper. This is an internal barcode, not an officially assigned retail GTIN. It does not change existing stock quantities, selling prices or financial records. The existing application still has collection-level sync for unrelated operations; this patch changes barcodes through a dedicated RPC and does not replace that architecture. Barcode-only changes are audited server-side. Verify on a staging copy before rollout.
