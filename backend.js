@@ -31,14 +31,24 @@
   async function signOut(){if(client&&status.user){await logAuthActivity('LOGOUT',{source:'web'});await client.auth.signOut()}status.user=null;status.profile=null}
   async function fetchMedicineRows(){
     const role=status.profile?.role||'';
-    if(role==='Pharmacy Assistant'){
-      const {data,error}=await client.rpc('get_pharmacy_inventory_for_current_user');
-      if(error)throw error;
-      return data||[];
+    const rows=[];
+    for(let start=0;;start+=200){
+      const q=role==='Pharmacy Assistant'?client.rpc('get_pharmacy_inventory_for_current_user'):client.from('medicines').select('*').is('archived_at',null).order('created_at',{ascending:true}).order('local_id');
+      const {data,error}=await q.range(start,start+199);if(error)throw error;
+      rows.push(...(data||[]));if((data||[]).length<200)return rows;
     }
-    const {data,error}=await client.from('medicines').select('*').order('created_at',{ascending:true});
-    if(error)throw error;
-    return data||[];
+  }
+  async function listArchivedPharmacy(){
+    if(!status.user||!['Administrator','Pharmacist'].includes(status.profile?.role))throw new Error('Pharmacy archive access denied.');
+    const rows=[];for(let start=0;;start+=200){const {data,error}=await client.rpc('accu_recently_deleted_pharmacy').range(start,start+199);if(error)throw error;rows.push(...(data||[]));if((data||[]).length<200)return rows;}
+  }
+  async function archivePharmacyProduct(id,restore,reason=''){
+    if(!status.user||!['Administrator','Pharmacist'].includes(status.profile?.role))throw new Error('Pharmacy archive access denied.');
+    const {data,error}=await client.rpc('accu_archive_pharmacy_product',{p_id:id,p_restore:restore,p_reason:reason});if(error)throw error;return data;
+  }
+  async function checkActivePharmacyCart(lines){
+    const rows=await fetchMedicineRows();const map=new Map(rows.map(r=>[r.local_id,r.data]));
+    for(const line of lines){const m=map.get(line.refId);if(!m)throw new Error(line.name+' is no longer active. Remove it from the cart and refresh inventory.');if(Number(m.qty||0)<Number(line.qty||0))throw new Error('Stock changed for '+line.name+'. Refresh inventory before continuing.');}
   }
   const mapPatient=r=>({...r.data,mrn:r.mrn||''});
   const mapEncounter=r=>({...r.data,encounterNo:r.encounter_no||''});
@@ -338,5 +348,5 @@
     return communicationsChannel;
   }
   async function unsubscribeCommunications(){if(client&&communicationsChannel){await client.removeChannel(communicationsChannel);communicationsChannel=null}}
-  window.ACCUBackend={configured,client,status,getProfile,signIn,signOut,loadWorkspace,syncWorkspace,loadPatientDirectory,lookupPatientMrn,savePatientIdentity,createEncounterIdentity,loadPatientEmr,saveEmrEncounter,saveEmrHistory,savePaperConsultation,insertPaperOrder,loadPhysicianClinical,listProfiles,listPhysicianDirectory,savePhysicianAssignment,createStaffUser,resetStaffPassword,updateStaffProfile,changeOwnPassword,updateOnlineOrderState,refreshPharmacyState,updateConsultQueue,updateConsultIntake,doctorReadyForPatient,markCashierQueuePaid,loadCashierQueue,loadAuthActivity,sendPatientResult,loadCommunications,loadMessageRecipients,markNotificationRead,markAllNotificationsRead,sendInternalMessage,sendDepartmentMessage,subscribeCommunications,unsubscribeCommunications};
+  window.ACCUBackend={configured,client,status,listArchivedPharmacy,archivePharmacyProduct,checkActivePharmacyCart,getProfile,signIn,signOut,loadWorkspace,syncWorkspace,loadPatientDirectory,lookupPatientMrn,savePatientIdentity,createEncounterIdentity,loadPatientEmr,saveEmrEncounter,saveEmrHistory,savePaperConsultation,insertPaperOrder,loadPhysicianClinical,listProfiles,listPhysicianDirectory,savePhysicianAssignment,createStaffUser,resetStaffPassword,updateStaffProfile,changeOwnPassword,updateOnlineOrderState,refreshPharmacyState,updateConsultQueue,updateConsultIntake,doctorReadyForPatient,markCashierQueuePaid,loadCashierQueue,loadAuthActivity,sendPatientResult,loadCommunications,loadMessageRecipients,markNotificationRead,markAllNotificationsRead,sendInternalMessage,sendDepartmentMessage,subscribeCommunications,unsubscribeCommunications};
 })();
