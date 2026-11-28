@@ -1,4 +1,4 @@
-const CACHE_NAME='accu-static-emr-barcodes-v2';
+const CACHE_NAME='accu-static-emr-barcodes-price-check-v3';
 const STATIC_ASSETS=[
   './','./index.html','./style.css','./app.js','./backend.js','./splash-loader.css','./splash-loader.js',
   './pharmacy-barcode.js','./pharmacy-58mm-receipt.js','./accu-logo.jpeg','./manifest.webmanifest',
@@ -6,11 +6,13 @@ const STATIC_ASSETS=[
   './store.html','./store.css','./store.js'
 ];
 self.addEventListener('install',event=>{event.waitUntil(caches.open(CACHE_NAME).then(cache=>cache.addAll(STATIC_ASSETS)).then(()=>self.skipWaiting()))});
-self.addEventListener('activate',event=>{event.waitUntil(caches.keys().then(keys=>Promise.all(keys.filter(k=>k!==CACHE_NAME).map(k=>caches.delete(k)))).then(()=>self.clients.claim()))});
+self.addEventListener('activate',event=>{event.waitUntil(caches.keys().then(keys=>Promise.all(keys.filter(k=>k.startsWith('accu-')&&k!==CACHE_NAME).map(k=>caches.delete(k)))).then(()=>self.clients.claim()))});
 self.addEventListener('fetch',event=>{
   const req=event.request;if(req.method!=='GET')return;
   const url=new URL(req.url);if(url.origin!==self.location.origin)return;
-  event.respondWith(fetch(req).then(res=>{if(res&&res.ok){const copy=res.clone();caches.open(CACHE_NAME).then(c=>c.put(req,copy))}return res}).catch(()=>caches.match(req).then(r=>r||caches.match('./index.html'))));
+  const allowed=STATIC_ASSETS.some(asset=>new URL(asset,self.registration.scope).href===url.href);
+  if(!allowed)return;
+  event.respondWith(fetch(req).then(async res=>{if(res&&res.ok){try{const c=await caches.open(CACHE_NAME);await c.put(req,res.clone());}catch{}}return res}).catch(async()=>{const c=await caches.open(CACHE_NAME);return (await c.match(req))||Response.error()}));
 });
 self.addEventListener('notificationclick',event=>{event.notification.close();event.waitUntil(clients.matchAll({type:'window',includeUncontrolled:true}).then(list=>{for(const client of list){if('focus' in client)return client.focus()}return clients.openWindow('./index.html')}))});
 self.addEventListener('push',event=>{
