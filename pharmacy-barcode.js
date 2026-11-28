@@ -26,7 +26,8 @@
     const b=document.getElementById('pharmacyBarcodeAddBtn');if(b)b.textContent=check?'Check price':'Add';
     const r=document.getElementById('barcodePriceResult');if(r){r.hidden=true;r.replaceChildren();}
   }
-  function changeMode(next){clearPending();mode=next;owner=sessionKey();const input=scannerInput();if(input)input.value='';syncMode();input?.focus({preventScroll:true});}
+  function changeMode(next){clearPending();mode=next;owner=sessionKey();const input=scannerInput();if(input)input.value='';syncMode();window.refreshPharmacyPosCatalog?.();input?.focus({preventScroll:true});}
+  window.accuPharmacyScannerMode=()=>owner===sessionKey()?mode:'sales';
   function priceResult(p){
     const r=document.getElementById('barcodePriceResult');if(!r)return;
     r.replaceChildren();r.hidden=false;
@@ -112,15 +113,30 @@
     // Only the actual barcode is authoritative. Never match product names or SKU fragments.
     const matches=(db.inventory||[]).filter(p=>String(p.barcode??'').trim()===code);
     if(matches.length!==1){toast(matches.length?`Duplicate barcode ${code}. Ask the pharmacist to resolve it.`:`No product found for barcode ${code}.`,matches.length?'warn':'error');return;}
-    const p=matches[0];
-    if(mode==='price'){priceResult(p);input?.focus({preventScroll:true});return;}
+    processProduct(matches[0]);
+  }
+
+  function processProduct(p){
+    if(mode==='price'){priceResult(p);scannerInput()?.focus({preventScroll:true});return;}
     const inCart=cart.filter(x=>x.kind==='Pharmacy'&&x.refId===p.id).reduce((n,x)=>n+Number(x.qty||0),0);
-    if(Number(p.qty||0)<=inCart || (p.expiry&&daysUntil(p.expiry)<0)){toast('Out of stock or expired: '+pharmacyProductName(p),'warn');return;}
-    window.addMedicine(p.id);
+    if(!(Number(p.qty)>inCart) || (p.expiry&&daysUntil(p.expiry)<0)){toast('Out of stock or expired: '+pharmacyProductName(p),'warn');return;}
+    if(p.sell===null||p.sell===undefined||p.sell===''||!Number.isFinite(Number(p.sell))||Number(p.sell)<0){toast('Invalid selling price: '+pharmacyProductName(p),'warn');return;}
+    if(!window.addMedicine(p.id)){toast('Unable to add product. Refresh and try again.','warn');return;}
     toast(`${pharmacyProductName(p)} added to cart.`, 'ok');
-    // Rendering replaces the input, so recreate and refocus it immediately.
     injectScannerUI();scannerInput()?.focus({preventScroll:true});
   }
+
+  // Manual product choices use the same mode and stock rules as scans.
+  // Select a specific inventory row, not a possibly duplicated barcode.
+  window.accuPharmacySelectProduct=function(id){
+    clearPending();
+    if(!isPharmacyPosVisible()||!can('checkout')||document.querySelector('#modalRoot .modal-backdrop'))return;
+    if(owner!==sessionKey()){toast('Scanner is not ready. Refresh the POS and try again.','warn');return;}
+    const p=(db.inventory||[]).find(x=>String(x.id)===String(id));
+    if(!p){toast('Product not found. Refresh and try again.','warn');return;}
+    const input=scannerInput();if(input)input.value='';
+    processProduct(p);
+  };
 
   window.scanPharmacyBarcode = function(value){
     const input = scannerInput();
@@ -160,6 +176,7 @@
     field.parentElement?.insertBefore(panel, field);
 
     syncMode();
+    window.refreshPharmacyPosCatalog?.();
     document.getElementById('barcodeMode-sales')?.addEventListener('click',()=>changeMode('sales'));
     document.getElementById('barcodeMode-price')?.addEventListener('click',()=>changeMode('price'));
     const input = scannerInput();
@@ -188,7 +205,7 @@
     // field ready immediately for keyboard-wedge USB/Bluetooth scanners.
     const active = document.activeElement;
     if(!active || active === document.body || active === document.documentElement){
-      setTimeout(()=>input?.focus({preventScroll:true}), 30);
+      setTimeout(()=>{if(input?.isConnected&&isPharmacyPosVisible()&&!document.querySelector('#modalRoot .modal-backdrop')&&(!document.activeElement||document.activeElement===document.body||document.activeElement===document.documentElement))input.focus({preventScroll:true});},30);
     }
   }
 

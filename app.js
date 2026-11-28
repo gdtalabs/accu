@@ -399,6 +399,9 @@ let labActiveTab = 'orders';
 let pharmacyActiveTab = 'inventory';
 let pharmacySearch = '';
 let medicinePosSearch = '';
+let pharmacyPosBrowse = false;
+let pharmacyPosPage = 0;
+const PHARMACY_POS_PAGE_SIZE = 15;
 let staffProfiles = [];
 
 function load(){
@@ -593,6 +596,7 @@ function openDrawer(){document.getElementById('sidebar').classList.add('open');d
 
 window.showView = function(id){
   if(!canView(id)) id='dashboard';
+  if(id!==activeView && (id==='pos'||activeView==='pos')) resetPharmacyPosCatalog();
   activeView=id;
   document.querySelectorAll('.nav-item').forEach(b=>b.classList.toggle('active',b.dataset.view===id));
   document.querySelectorAll('.view').forEach(v=>v.classList.toggle('active',v.id===id));
@@ -1036,22 +1040,65 @@ window.loadConsultationCharges=function(encounterId){
   const labs=r.labItems||r.lab_items||[];for(const item of labs){const svc=db.services.find(s=>String(s.id)===String(item.id));cart.push({kind:'Laboratory',refId:svc?.id||item.id||`LAB-${Date.now()}`,name:svc?.name||item.name||'Laboratory Service',qty:1,price:Number(svc?.price??item.price??0),taxClass:svc?.taxClass||'Unclassified'});}
   renderPOS();document.getElementById('salePatient')?.scrollIntoView({behavior:'smooth',block:'center'});
 };
+// Transaction-first pharmacy catalog: render at most one page, and never
+// mount the complete inventory in the POS on entry.
+function resetPharmacyPosCatalog(){medicinePosSearch='';pharmacyPosBrowse=false;pharmacyPosPage=0;}
+function pharmacyPosCatalogMode(){return window.accuPharmacyScannerMode?.()==='price'?'price':'sales';}
+function pharmacyPosMatches(){
+  const q=medicinePosSearch.trim().toLowerCase().split(/\s+/).filter(Boolean);
+  if(!q.length&&!pharmacyPosBrowse)return [];
+  const price=pharmacyPosCatalogMode()==='price';
+  return (db.inventory||[]).filter(p=>{
+    if(!price && (!(Number(p.qty)>0)||(p.expiry&&daysUntil(p.expiry)<0)))return false;
+    const hay=[p.productName,p.generic,p.brand,p.category,p.strength,p.form,p.batch,p.sku,p.barcode].join(' ').toLowerCase();
+    return q.every(word=>hay.includes(word));
+  }).sort((a,b)=>String(a.expiry||'9999').localeCompare(String(b.expiry||'9999'))||pharmacyProductName(a).localeCompare(pharmacyProductName(b))||String(a.id).localeCompare(String(b.id)));
+}
+function pharmacyPosCatalogMarkup(){
+  const searching=!!medicinePosSearch.trim();
+  const price=pharmacyPosCatalogMode()==='price';
+  if(!searching&&!pharmacyPosBrowse)return '<div class="empty" style="padding:22px 10px;text-align:center"><strong>Ready to scan</strong><br>Scan a product barcode or search by generic name, brand or strength.</div>';
+  const rows=pharmacyPosMatches();
+  const maxPage=Math.max(0,Math.ceil(rows.length/PHARMACY_POS_PAGE_SIZE)-1);
+  pharmacyPosPage=Math.max(0,Math.min(pharmacyPosPage,maxPage));
+  const offset=pharmacyPosPage*PHARMACY_POS_PAGE_SIZE;
+  const page=rows.slice(offset,offset+PHARMACY_POS_PAGE_SIZE);
+  if(!rows.length)return `<div class="empty">No ${price?'matching':'saleable'} pharmacy products found.</div>`;
+  return `<p class="muted" style="font-size:12px;margin:8px 0">Showing ${offset+1}–${offset+page.length} of ${rows.length} ${searching?'matches':'products'} · ${price?'Price check only':'Select to add'}</p><div class="catalog">${page.map(i=>`<button type="button" class="catalog-item" data-product-id="${esc(i.id)}" onclick="selectPharmacyPosProduct(this.dataset.productId)" ${can('checkout')?'':'disabled'}><strong>${esc(pharmacyProductName(i))}</strong><span>${esc(pharmacyProductMeta(i)||'Pharmacy product')}<br>${esc(i.batch||i.sku||'')} · Stock ${esc(i.qty)} · ${money(i.sell)}${i.prescriptionRequired?' · Rx':''}${i.expiry&&daysUntil(i.expiry)<0?' · Expired':''}</span><br><strong>${price?'Check price':'Add to cart'}</strong></button>`).join('')}</div>${maxPage?`<div class="inline-actions" style="margin-top:12px;justify-content:space-between;align-items:center"><button type="button" class="secondary" onclick="changePharmacyPosPage(-1)" ${pharmacyPosPage===0?'disabled':''}>Previous</button><span class="muted">Page ${pharmacyPosPage+1} of ${maxPage+1}</span><button type="button" class="secondary" onclick="changePharmacyPosPage(1)" ${pharmacyPosPage===maxPage?'disabled':''}>Next</button></div>`:''}`;
+}
+function refreshPharmacyPosCatalog(){
+  const el=document.getElementById('pharmacyPosCatalog');if(!el||currentSaleEntity()!=='pharmacy')return;
+  el.innerHTML=pharmacyPosCatalogMarkup();
+  const browse=document.getElementById('pharmacyPosBrowse');
+  if(browse){browse.textContent=pharmacyPosBrowse?'Hide products':'Browse all products';browse.setAttribute('aria-expanded',String(pharmacyPosBrowse));}
+}
+window.refreshPharmacyPosCatalog=refreshPharmacyPosCatalog;
+window.togglePharmacyPosBrowse=function(){
+  if(currentSaleEntity()!=='pharmacy'||!can('checkout'))return;
+  pharmacyPosBrowse=!pharmacyPosBrowse;pharmacyPosPage=0;medicinePosSearch='';
+  const input=document.getElementById('pharmacyPosSearch');if(input)input.value='';
+  refreshPharmacyPosCatalog();
+};
+window.changePharmacyPosPage=function(delta){if(currentSaleEntity()!=='pharmacy'||!can('checkout'))return;pharmacyPosPage+=delta===1?1:-1;refreshPharmacyPosCatalog();};
+window.selectPharmacyPosProduct=function(id){
+  if(currentSaleEntity()!=='pharmacy'||!can('checkout'))return;
+  if(typeof window.accuPharmacySelectProduct!=='function')return alert('Please refresh the POS to load the updated barcode scanner.');
+  window.accuPharmacySelectProduct(id);
+};
 function renderPOS(){
   if(!canView('pos'))return;
   const entity=currentSaleEntity();
   saleDraft.entity=entity;
   const canChooseEntity=['Administrator','Cashier'].includes(activeRole);
   const services=entity==='clinic'?db.services:[];
-  const mq=medicinePosSearch.trim().toLowerCase();
-  const medicines=entity==='pharmacy'?db.inventory.filter(i=>i.qty>0&&(!i.expiry||daysUntil(i.expiry)>=0)&&(!mq||[i.productName,i.generic,i.brand,i.category,i.strength,i.form,i.batch,i.sku,i.barcode].join(' ').toLowerCase().includes(mq))).sort((a,b)=>(a.expiry||'9999').localeCompare(b.expiry||'9999')):[];
   const entitySelector=canChooseEntity?`<div class="entity-switch"><span>Transaction entity</span><div class="segmented"><button class="${entity==='clinic'?'active':''}" onclick="changeSaleEntity('clinic')">Clinic / Lab</button><button class="${entity==='pharmacy'?'active':''}" onclick="changeSaleEntity('pharmacy')">Pharmacy</button></div></div>`:`<div class="entity-chip">${entityLabel(entity)}</div>`;
   const serviceCard=services.length?`<div class="card"><div class="section-head"><h2>Clinic & Diagnostic Services</h2></div><div class="catalog">${services.map(s=>`<button class="catalog-item" onclick="addService('${s.id}')"><strong>${esc(s.name)}</strong><span>${s.type} · ${money(s.price)}</span></button>`).join('')}</div></div>`:'';
-  const medicineCard=entity==='pharmacy'?`<div class="card"><div class="section-head"><div><h2>Pharmacy Products</h2></div></div><div class="field"><input class="search-input" value="${esc(medicinePosSearch)}" placeholder="Search product, generic, brand, category, SKU…" oninput="setMedicinePosSearch(this.value)"></div><div class="catalog">${medicines.map(i=>`<button class="catalog-item" onclick="addMedicine('${i.id}')"><strong>${esc(pharmacyProductName(i))}</strong><span>${esc(pharmacyProductMeta(i)||'Pharmacy product')}<br>${esc(i.batch||i.sku||'')} · Stock ${i.qty} · ${money(i.sell)}${i.prescriptionRequired?' · Rx':''}</span></button>`).join('')||'<div class="empty">No saleable pharmacy products match your search.</div>'}</div></div>`:'';
+  const medicineCard=entity==='pharmacy'?`<div class="card"><div class="section-head"><div><h2>Pharmacy Products</h2><span>Scan or search to start</span></div></div><div class="field"><label for="pharmacyPosSearch">Manual product search</label><input id="pharmacyPosSearch" class="search-input" value="${esc(medicinePosSearch)}" placeholder="Search generic, brand, strength, SKU or barcode…" autocomplete="off" oninput="setMedicinePosSearch(this.value)"></div><div class="inline-actions" style="margin-bottom:10px"><button type="button" class="secondary" id="pharmacyPosBrowse" aria-controls="pharmacyPosCatalog" aria-expanded="${pharmacyPosBrowse}" onclick="togglePharmacyPosBrowse()">${pharmacyPosBrowse?'Hide products':'Browse all products'}</button></div><div id="pharmacyPosCatalog">${pharmacyPosCatalogMarkup()}</div></div>`:'';
   const entityNotice=entity==='pharmacy'?`<div class="notice blue"><strong>Pharmacy transaction.</strong> Pharmacy products are recorded separately from clinic and diagnostic services.</div>`:`<div class="notice blue"><strong>Clinic / diagnostic transaction.</strong> Pharmacy products are recorded separately.</div>`;
   document.getElementById('pos').innerHTML=`${entitySelector}${entityNotice}${cashierHandoffPanel()}<div class="pos-layout"><div>${serviceCard}${medicineCard}</div><div class="card"><div class="section-head"><div><h2>${entityLabel(entity)} Transaction</h2></div><button class="ghost" onclick="clearCart()">Clear</button></div><div class="field"><label>Patient / Buyer</label><select id="salePatient" onchange="changeSalePatient(this.value)"><option value="">Walk-in</option>${db.patients.map(p=>`<option value="${p.id}" ${saleDraft.patientId===p.id?'selected':''}>${esc(p.name)} (${p.id})</option>`).join('')}</select></div>${buyerAndDiscountFields()}<div id="cartLines">${cart.length?cart.map((x,idx)=>`<div class="cart-line"><div><strong>${esc(x.name)}</strong><br><span class="muted">${x.kind}</span></div><input type="number" min="1" value="${x.qty}" onchange="updateCartQty(${idx},this.value)"><div>${money(x.price*x.qty)}</div><button class="close-x" onclick="removeCartItem(${idx})">×</button></div>`).join(''):'<div class="empty">Add items to this transaction.</div>'}</div>${saleSummary()}${paymentFields()}<button class="primary checkout-btn" onclick="checkout()" ${cart.length?'':'disabled'}>Complete Transaction</button><p class="transaction-disclaimer">Internal record only. The official BIR invoice, when applicable, is issued separately by ACCU.</p></div></div>`;
 }
-window.changeSaleEntity=function(entity){if(!['Administrator','Cashier'].includes(activeRole))return;captureSaleDraft();if(saleDraft.entity!==entity&&cart.length&&!confirm('Changing billing entity will clear the current cart. Continue?'))return;saleDraft.entity=entity;cart=[];saleDraft.tendered='';saleDraft.sourceEncounterId='';medicinePosSearch='';renderPOS()};
-window.setMedicinePosSearch=function(value){medicinePosSearch=value;captureSaleDraft();renderPOS();const el=document.querySelector('#pos .search-input');if(el){el.focus();el.setSelectionRange(el.value.length,el.value.length)}};
+window.changeSaleEntity=function(entity){if(!['Administrator','Cashier'].includes(activeRole))return;captureSaleDraft();if(saleDraft.entity!==entity&&cart.length&&!confirm('Changing billing entity will clear the current cart. Continue?'))return;saleDraft.entity=entity;cart=[];saleDraft.tendered='';saleDraft.sourceEncounterId='';resetPharmacyPosCatalog();renderPOS()};
+window.setMedicinePosSearch=function(value){if(currentSaleEntity()!=='pharmacy')return;medicinePosSearch=String(value||'');pharmacyPosPage=0;refreshPharmacyPosCatalog()};
 
 window.changeSalePatient=function(value){
   captureSaleDraft();
@@ -1065,7 +1112,7 @@ window.changePaymentMethod=function(value){captureSaleDraft();saleDraft.payment=
 window.changeDiscountType=function(value){captureSaleDraft();saleDraft.discountType=value;if(value==='Senior Citizen'||value==='PWD'){if(!Number(saleDraft.discountPercent))saleDraft.discountPercent='20'}else if(value==='None'){saleDraft.discountPercent='0';saleDraft.discountId=''}renderPOS()};
 window.updateChangePreview=function(value){saleDraft.tendered=value;const el=document.getElementById('changePreview');if(el)el.textContent=money(Math.max(0,Number(value||0)-computeSale().total))};
 window.addService=function(id){if(!can('checkout'))return;captureSaleDraft();if(currentSaleEntity()!=='clinic')return alert('Switch to Clinic / Lab billing first.');const s=db.services.find(x=>x.id===id);addCartLine({kind:s.type,refId:s.id,name:s.name,qty:1,price:s.price,taxClass:s.taxClass||'Unclassified'});renderPOS()};
-window.addMedicine=function(id){if(!can('checkout'))return;captureSaleDraft();if(currentSaleEntity()!=='pharmacy')return alert('Switch to Pharmacy billing first.');const m=db.inventory.find(x=>x.id===id);addCartLine({kind:'Pharmacy',refId:m.id,name:pharmacyProductName(m),qty:1,price:m.sell,taxClass:m.taxClass||'Unclassified'});renderPOS()};
+window.addMedicine=function(id){if(!can('checkout'))return false;if(currentSaleEntity()!=='pharmacy')return false;const m=db.inventory.find(x=>x.id===id);if(!m)return false;const inCart=cart.filter(x=>x.kind==='Pharmacy'&&x.refId===id).reduce((n,x)=>n+Number(x.qty||0),0);if(!(Number(m.qty)>inCart)||(m.expiry&&daysUntil(m.expiry)<0))return false;if(m.sell===null||m.sell===undefined||m.sell===''||!Number.isFinite(Number(m.sell))||Number(m.sell)<0)return false;captureSaleDraft();addCartLine({kind:'Pharmacy',refId:m.id,name:pharmacyProductName(m),qty:1,price:Number(m.sell),taxClass:m.taxClass||'Unclassified'});resetPharmacyPosCatalog();renderPOS();return true};
 function addCartLine(line){const existing=cart.find(x=>x.kind===line.kind&&x.refId===line.refId);if(existing)existing.qty+=1;else cart.push(line)}
 window.updateCartQty=function(idx,value){if(!can('checkout'))return;captureSaleDraft();cart[idx].qty=Math.max(1,+value||1);renderPOS()};
 window.removeCartItem=function(idx){if(!can('checkout'))return;captureSaleDraft();cart.splice(idx,1);renderPOS()};

@@ -1,21 +1,30 @@
-# ACCU — Barcode Management: WALAYBARCODE conversion
+# ACCU — Transaction-first Pharmacy POS
 
-Based on the latest ACCU Barcode Management and EMR patch. This is an update, not a reinstall. It includes the complete revised migration 12; use it whether or not the original migration 12 was already applied. Back up the database first.
+## Installation
 
-## 1. Supabase
-Run `supabase/12_pharmacy_barcodes_revised.sql` in a new SQL Editor query. It installs or replaces the barcode functions/trigger and retains the existing sequence if present. The migration does not automatically change any existing barcode. The final read-only result gives `walaybarcode_records`, `total_missing_barcodes` and `accu_internal_format_records`. Confirm the first count is 57 if the client's inventory has not changed. Blank values and case/whitespace variants of WALAYBARCODE are treated as missing. No other placeholder words are recognized.
+This patch is based on the WALAYBARCODE conversion `app.js` and the subsequent Price Check scanner and service worker. Install the prerequisites from the earlier patches (including EMR and revised barcode SQL) if not already installed. If your repository contains newer custom edits, merge rather than blindly replacing them.
 
-## 2. GitHub
-Replace root `app.js`, `pharmacy-barcode.js`, and `service-worker.js`. Keep `config.js`, `backend.js`, `index.html`, style, sound, store, and receipt files. No Edge Function changes. The existing index must load pharmacy-barcode.js after app.js. Wait for deployment, hard-refresh or reopen the installed app. Refresh other POS sessions after generating codes.
+Replace these files in the GitHub repository root:
 
-## 3. Convert only the placeholder records
-Log in as Administrator or Pharmacist. Open Pharmacy > Barcode Management. Refresh inventory. Choose the **WALAYBARCODE only** filter and clear any search. Select the visible rows with the table header checkbox. Verify the selected count, then click **Generate selected missing** and confirm. Do NOT click Generate all missing if you intend to convert only WALAYBARCODE records (it also includes blank values).
+- `app.js`
+- `pharmacy-barcode.js`
+- `service-worker.js`
 
-Each selected row receives a unique `ACCU` + eight-digit internal barcode (e.g., ACCU00000001). The server sequence skips existing codes, checks the expected previous value, serializes assignment, and audits the changes. It updates only the barcode within the inventory JSON and the update timestamp; no quantity, price, acquisition cost, or patient data is edited. A failed RPC rolls back the selected batch. Existing valid codes are not changed by generation. Numbering may contain gaps. Manual assignments of the reserved internal pattern are rejected.
+Commit all three together (the updated catalog and scanner share a small frontend interface). No new SQL, Edge Functions, or configuration changes are needed. Keep `backend.js`, `config.js`, `index.html`, and all other existing files.
 
-The generated records remain selected for printing. Use Print A4 labels or Print 58 mm labels. Print at actual size, disable browser headers/footers; test scan a few first. Existing/external vs ACCU internal badges and filters use the reserved format, not an independently verified manufacturer provenance. Any legacy code already in the exact ACCU format will be classified as internal; existing codes are retained. The POS refuses WALAYBARCODE as a scan. Internal labels identify inventory rows/batches, not a unified product master. Existing duplicate manufacturer codes must be reviewed separately.
+After the deployment is ready, reload the app; if an installed PWA shows an old version, close its windows and reopen while online, then refresh. Do not clear application storage unnecessarily.
 
-## 4. Verification
-Return to WALAYBARCODE only; expected zero if all 57 were converted. Confirm the previously valid manufacturer codes are unchanged. The same migration can be rerun without resetting the existing sequence. Scan a generated label and an existing manufacturer label in Pharmacy POS, then clear the test cart without finalizing a sale. Test physical printing/scanning and the live database before bulk use.
+## Behavior
 
-Validation performed: Node syntax checks and a mock 57-placeholder filter test, including reserved internal format, leading-zero preservation, and raw value retention. No live Supabase or physical scanner tests were performed for this revision. The original barcode manager's Code 128 renderer is retained.
+- Pharmacy POS starts with no product tiles. The scanner and manual search remain visible.
+- Search generic name, brand, strength, category, batch, SKU, or barcode. Search matches all typed terms. Render at most 15 results per page.
+- Browse all products is optional; Previous/Next controls let staff browse additional pages. Hide products clears the search and collapses the catalog.
+- Sales Mode: scan or select a matching row to add one configured selling unit; the catalog closes and the scanner receives focus. Repeat scanning increments quantity. Missing/expired/out-of-stock items cannot be added by the updated selection handler; duplicate scanned barcodes remain blocked.
+- Price Check: scan or select a matching row to see price, stock, batch, expiry and applicable warnings without changing the cart. Includes out-of-stock and expired rows for informational purposes.
+- Existing Products & Inventory and Barcode Management views are unchanged, as are checkout and receipt formatting. Existing responsive layout is reused. Catalog rendering is reduced, not database fetching.
+
+## Verification
+
+All three files passed Node.js syntax checks. A Node VM mock test using the actual catalog and scanner functions passed default-hidden, paging, search, manual/scan price check, sales selection, repeat scan, stock protection, and unavailable-product checks. Headless Chromium did not complete in this environment, so real browser/PWA, physical scanner/printer and live Supabase testing remain necessary. The live repository and database were not modified.
+
+Test with dummy transactions first: open pharmacy POS, browse, search by generic and brand, switch to Price Check and select or scan, verify cart unchanged, return to Sales Mode and scan twice, verify quantity, then test checkout and receipt with a designated test item. Verify clinic POS, inventory, barcode generation, and doctor records remain available to authorized staff.

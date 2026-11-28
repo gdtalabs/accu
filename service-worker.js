@@ -1,4 +1,4 @@
-const CACHE_NAME='accu-static-emr-barcodes-price-check-v3';
+const CACHE_NAME='accu-static-emr-transaction-first-pos-v4';
 const STATIC_ASSETS=[
   './','./index.html','./style.css','./app.js','./backend.js','./splash-loader.css','./splash-loader.js',
   './pharmacy-barcode.js','./pharmacy-58mm-receipt.js','./accu-logo.jpeg','./manifest.webmanifest',
