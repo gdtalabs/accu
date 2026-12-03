@@ -1,21 +1,28 @@
-# ACCU — Recently Deleted Pharmacy Products
+# ACCU — Reception & Cashier corrections (migration 16)
 
-Based on the Physician Specialty Restore patch (after MRN, EMR, WALAYBARCODE, Price Check and transaction-first POS). Install on the existing project, not a fresh database.
+Base: latest Service Catalog patch (migration 15). No config.js, Edge Functions, barcode scripts, or receipt add-on changes.
 
-## Before deployment
-- Back up Supabase and retain the currently deployed GitHub files. Confirm migrations through 13, including revised barcode migration 12, have run successfully. Close all ACCU workstations and finish any ongoing sales and online fulfillment before updating.
-- Run `supabase/14_pharmacy_recently_deleted.sql` in Supabase SQL Editor in full. The final query counts active and archived records. It does not archive any existing records automatically. If it fails, do not deploy the frontend; inspect the exact error first.
-- Replace only root `app.js`, `backend.js`, `service-worker.js` on GitHub. Keep `config.js`, pharmacy-barcode.js (latest MRN/transaction-first version), thermal receipt script, store files, and Edge Functions. No Edge Function change is required. Refresh all devices after deployment.
+## Install
+1. Back up Supabase. Finish all transactions, sign out clinic users, and schedule a short maintenance window. Confirm migrations 10–15 are installed, especially MRN 13 and EMR 11. The SQL checks essential prerequisites and does not drop records.
+2. Run the complete `supabase/16_reception_cashier_audit.sql` in Supabase SQL Editor as the database administrator. Do not deploy the JS if the SQL fails. An empty final summary is normal before corrections exist.
+3. Replace `app.js`, `backend.js`, and `service-worker.js` in the GitHub repository root. Wait for GitHub Pages deployment and refresh/reopen ALL devices, including installed PWA. Old frontend RPCs and direct updates are intentionally blocked; do not mix versions.
 
-## Usage
-Administrator or Pharmacist → Pharmacy → Products & Inventory → Delete beside Edit. Confirm the exact batch, reconcile any remaining physical stock, and enter a reason. Recently Deleted lists the original batch, barcode, quantity at deletion, deletion time, staff name and reason. Restore returns the same record/ID and quantity. Verify physical stock and expiry before selling; explicitly publish online again if wanted. No permanent-delete button and no automatic purge. Archived records reserve their barcode. Existing receipts and refunds remain linked. If processing a return for an archived batch, restore/reconcile before restocking, or use the appropriate non-restock disposition. Unfinished online orders must be resolved before archiving.
+## Reception
+- Patients → Edit: mandatory reason for demographic correction; MRN and patient linkage stay intact.
+- Consultation Queue → Edit / Vitals or Delete / Cancel: pre-consultation entries only (For Vitals, Vitals Done, Waiting for Doctor, Called); server refuses records already linked to EMR notes or a billing handoff. Cancel changes status, not the permanent patient record. No Show and In Consultation remain valid status changes, with reasons.
+- Edit / Delete History: date, reference, staff, reason and before/after fields. Cancelled visits are hidden in Reception queue tabs; they remain in encounter history. No hard deletion, restoration, or master-patient archive. Lab/radiology request editing is not added by this patch.
 
-## Verification on staging / dummy product
-1. Create a zero-stock or test batch with an internal barcode; archive with a reason. Confirm it is absent from active inventory, barcode management and new POS search after refresh. The online listing must be hidden.
-2. Open Recently Deleted; confirm details and reason, then restore. Verify same record ID, barcode, quantity and past transactions; online listing stays disabled until explicitly enabled.
-3. Test a nonzero-stock dummy record, confirm the warning, and reconcile stock before archiving. Try to reuse the barcode from an archived batch; it should be rejected.
-4. Log in as Pharmacy Assistant: no Delete/Restore/archive view; no acquisition costs; archived products absent. Attempt direct archive RPC as an unauthorized user; access must be denied. Verify old receipts still reprint.
-5. Check an unfinished dummy online order blocks archive. Check a cart held on another workstation: the new frontend rechecks active stock before checkout. Refresh both workstations.
+## Cashier
+- POS → Pending Consultation Charges → Edit (PF only; confirm with physician) or Delete / Cancel (unpaid handoff only), with reason. A zero balance must be cancelled rather than paid. Other service charges are unaffected. Clinical notes/doctor-recorded PF are not rewritten.
+- Reload a pending charge after editing. A linked consultation charge is collected separately from newly selected services; the database locks the handoff and saves the transaction plus paid status atomically. The same charge cannot be paid twice through this new RPC. New transactions receive UUID-based references rather than count-based references. Old references are unchanged.
+- Reports → Transaction Ledger → Edit Details: buyer display name and independent official invoice reference only, for Administrator or the cashier who recorded the clinic receipt. Legacy receipts without an operator UID require Admin. No change to official invoice itself, patient link, paid amount, payment method, stock, or items. No deletion/void of paid receipts; existing Lab/X-ray refunds and pharmacy returns remain available, not a general PF refund workflow.
+- Edit / Delete History is read-only, latest 200 rows per department. Cashier cannot access Reception correction history, Reception cannot access Cashier history; Admin can view both. The history table stores demographic/intake or billing changes and may contain sensitive information. Restrict staff access appropriately.
 
-## Limitations
-JavaScript syntax and a mocked archive UI test were run locally; SQL was reviewed against the earlier bundled schema but has not been executed on PostgreSQL/Supabase, nor tested against the live deployment. The existing POS uses non-atomic collection sync; the new checkout preflight and database sale/stock guards reduce stale-session risk but do not replace a fully transactional checkout. Never archive a batch while a sale/return is underway; finish those operations and refresh every workstation first. Recently Deleted is recoverability within the same database, not a separate backup. Existing archived stock does not mean physical stock was disposed of or adjusted. No migration modifies or deletes patient records.
+## Test before reopening
+Use dummy patients, doctors and cashier accounts on a staging database first.
+- Edit a patient with and without a reason; verify MRN unchanged and history before/after visible.
+- Edit intake and cancel a pre-consultation visit; verify it cannot be completed/paid and the original visit remains. Try a visit with clinical notes or existing cashier handoff; must reject.
+- Two cashiers load same pending charge; edit or cancel from one and try to pay from the other; must reject. Reload corrected charge and pay, verify one transaction and paid status. Try editing paid amount; not supported. Correct a receipt label with reason; check history.
+- Verify cross-role history access is denied. Verify existing cash/clinic and pharmacy sales, scanner, returns, diagnostic refunds, EMR and doctor-specific access after deployment. Test service edits and MRN registration.
+
+Validation performed: JavaScript syntax, source-level integration checks and ZIP integrity. No live Supabase or PostgreSQL execution, browser/physical scanner test, or concurrency test. Existing non-handoff payment, inventory synchronization and refund workflows are not fully transactional; this patch does not solve those prior limitations. If migration fails, stop and send the exact SQL error; do not delete tables or rerun the entire schema.
