@@ -1,4 +1,4 @@
-const CACHE_NAME='accu-static-reception-cashier-audit-v9';
+const CACHE_NAME='accu-static-opd-checklist-v1';
 const STATIC_ASSETS=[
   './','./index.html','./style.css','./app.js','./backend.js','./splash-loader.css','./splash-loader.js',
   './pharmacy-barcode.js','./pharmacy-58mm-receipt.js','./accu-logo.jpeg','./manifest.webmanifest',

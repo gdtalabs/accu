@@ -1,28 +1,19 @@
-# ACCU — Reception & Cashier corrections (migration 16)
+# ACCU — OPD Consultation Checklist (migration 17)
 
-Base: latest Service Catalog patch (migration 15). No config.js, Edge Functions, barcode scripts, or receipt add-on changes.
+Base: ACCU Reception & Cashier Audit patch, migration 16. Adapted from the supplied paper OPD Konsulta/YAKAP form for internal clinical documentation. Not an official PhilHealth form, accreditation claim, or electronic claim submission. No patient data from reference photos is included.
 
 ## Install
-1. Back up Supabase. Finish all transactions, sign out clinic users, and schedule a short maintenance window. Confirm migrations 10–15 are installed, especially MRN 13 and EMR 11. The SQL checks essential prerequisites and does not drop records.
-2. Run the complete `supabase/16_reception_cashier_audit.sql` in Supabase SQL Editor as the database administrator. Do not deploy the JS if the SQL fails. An empty final summary is normal before corrections exist.
-3. Replace `app.js`, `backend.js`, and `service-worker.js` in the GitHub repository root. Wait for GitHub Pages deployment and refresh/reopen ALL devices, including installed PWA. Old frontend RPCs and direct updates are intentionally blocked; do not mix versions.
+1. Back up Supabase and schedule a maintenance window. Confirm migration 16 and earlier EMR/paper request migrations are applied.
+2. In Supabase SQL Editor, run the entire `supabase/17_opd_checklist.sql`. It extends the existing private EMR RPC's allowed clinical fields; no patient/encounter tables are dropped. Stop if any error occurs. No new Edge Function is required.
+3. Replace only `app.js` and `service-worker.js` in the GitHub repository root. Keep the latest migration-16 `backend.js`, `config.js`, barcode scanner, printing add-ons, and other assets. Wait for deployment; reopen/refresh all browser and installed PWA clients. Older consultation editors may not support updating the structured checklist; use the new version on all workstations.
 
-## Reception
-- Patients → Edit: mandatory reason for demographic correction; MRN and patient linkage stay intact.
-- Consultation Queue → Edit / Vitals or Delete / Cancel: pre-consultation entries only (For Vitals, Vitals Done, Waiting for Doctor, Called); server refuses records already linked to EMR notes or a billing handoff. Cancel changes status, not the permanent patient record. No Show and In Consultation remain valid status changes, with reasons.
-- Edit / Delete History: date, reference, staff, reason and before/after fields. Cancelled visits are hidden in Reception queue tabs; they remain in encounter history. No hard deletion, restoration, or master-patient archive. Lab/radiology request editing is not added by this patch.
+## Use
+- Physician → assigned consultation → open consultation. Existing reception chief complaint, vitals, MRN, visit number and assigned physician are shown.
+- Optional nature/type of visit, HPI, pertinent past/family/social history, specialty details, diagnosis/assessment, plan and follow-up. The medical history fields here describe the current visit; they do not overwrite the longitudinal Medical History tab.
+- In each PE system, explicitly choose Essentially normal, Abnormal, Not examined, Deferred/not applicable, or leave Not recorded. Checking a finding sets the system to Abnormal; changing to a non-abnormal status requires confirmation to clear checked findings. Additional narrative is retained. Sensitive examinations are only documented when appropriate and consented. Red flags can be recorded as Yes, No, Not assessed or left Not recorded; clinical review is required, no automated triage.
+- Save Notes Only saves clinical notes. Save Notes & Print saves notes without completing consultation or billing, then opens an A4 browser print preview. Choose Print / Save as PDF. Patient Record → Consultations → Print OPD Form reprints the saved notes. The form includes a signature line; it is not electronically signed. Printouts can span multiple pages for longer notes; header demographics and intake are read from current authorized records, not an immutable historical snapshot.
+- Complete Consultation retains existing PF/queue workflow. Lab/X-ray requests and prescriptions are still handwritten/signed separately and encoded by the appropriate staff. Existing released result tabs remain unchanged.
+- Clinical data remains in the existing protected EMR notes table with original per-doctor access rules and optimistic revision checking. A readable PE summary and structured selections are saved together. Previously saved PE narrative is carried forward when editing older notes. Do not use a printout as proof that unchecked findings were assessed. Do not send printouts outside authorized clinical workflows.
 
-## Cashier
-- POS → Pending Consultation Charges → Edit (PF only; confirm with physician) or Delete / Cancel (unpaid handoff only), with reason. A zero balance must be cancelled rather than paid. Other service charges are unaffected. Clinical notes/doctor-recorded PF are not rewritten.
-- Reload a pending charge after editing. A linked consultation charge is collected separately from newly selected services; the database locks the handoff and saves the transaction plus paid status atomically. The same charge cannot be paid twice through this new RPC. New transactions receive UUID-based references rather than count-based references. Old references are unchanged.
-- Reports → Transaction Ledger → Edit Details: buyer display name and independent official invoice reference only, for Administrator or the cashier who recorded the clinic receipt. Legacy receipts without an operator UID require Admin. No change to official invoice itself, patient link, paid amount, payment method, stock, or items. No deletion/void of paid receipts; existing Lab/X-ray refunds and pharmacy returns remain available, not a general PF refund workflow.
-- Edit / Delete History is read-only, latest 200 rows per department. Cashier cannot access Reception correction history, Reception cannot access Cashier history; Admin can view both. The history table stores demographic/intake or billing changes and may contain sensitive information. Restrict staff access appropriately.
-
-## Test before reopening
-Use dummy patients, doctors and cashier accounts on a staging database first.
-- Edit a patient with and without a reason; verify MRN unchanged and history before/after visible.
-- Edit intake and cancel a pre-consultation visit; verify it cannot be completed/paid and the original visit remains. Try a visit with clinical notes or existing cashier handoff; must reject.
-- Two cashiers load same pending charge; edit or cancel from one and try to pay from the other; must reject. Reload corrected charge and pay, verify one transaction and paid status. Try editing paid amount; not supported. Correct a receipt label with reason; check history.
-- Verify cross-role history access is denied. Verify existing cash/clinic and pharmacy sales, scanner, returns, diagnostic refunds, EMR and doctor-specific access after deployment. Test service edits and MRN registration.
-
-Validation performed: JavaScript syntax, source-level integration checks and ZIP integrity. No live Supabase or PostgreSQL execution, browser/physical scanner test, or concurrency test. Existing non-handoff payment, inventory synchronization and refund workflows are not fully transactional; this patch does not solve those prior limitations. If migration fails, stop and send the exact SQL error; do not delete tables or rerun the entire schema.
+## Verification before clinical use
+Use dummy data in a staging database: confirm migration runs, older notes reload, selecting abnormal findings clears normal status, unselected systems are not recorded, flags persist, print has correct MRN/encounter/physician, and Save Notes & Print does not create a charge. Verify assigned physician access, other physician denial, Reception/Cashier denial of private notes, completion/PF workflow and audit history. Check actual A4 printing and PDF output. The supplied patch was syntax-checked and browser-tested with a mocked backend for checklist, legacy narrative, flag selection, persistence/reopen, print rendering, and save-versus-completion payload. Live Supabase/RLS, full deployment, actual printer, and SQL execution were not tested. Existing limitations in prior modules remain unchanged.
