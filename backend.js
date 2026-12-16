@@ -177,6 +177,15 @@
   async function saveEmrEncounter(id,notes,revision,completion){
     if(!client)throw new Error('Backend not connected.');const {data,error}=await client.rpc('accu_save_emr_encounter',{p_encounter:id,p_notes:notes,p_revision:revision,p_completion:completion});if(error)throw error;return data;
   }
+  async function completeWithDiagnostics(id,notes,revision,completion,selection,destination,indication,externalFacility,externalTests){
+    if(!client||!status.user||!['Physician','Administrator'].includes(status.profile?.role))throw new Error('Physician access required.');
+    const {data,error}=await client.rpc('accu_complete_with_diagnostics',{p_encounter:id,p_notes:notes,p_revision:revision,p_completion:completion,p_selection:selection,p_destination:destination,p_indication:indication,p_external_facility:externalFacility,p_external_tests:externalTests});if(error)throw error;return data;
+  }
+  async function loadPhysicianDiagnosticRequest(encounterId){
+    if(!client||!status.user||!['Physician','Administrator'].includes(status.profile?.role))throw new Error('Clinical access required.');
+    const {data,error}=await client.from('physician_diagnostic_requests').select('*').eq('encounter_local_id',encounterId).maybeSingle();if(error)throw error;return data;
+  }
+  async function diagnosticPaymentStatus(orderId){const {data,error}=await client.rpc('accu_diagnostic_payment_status',{p_order:orderId});if(error)throw error;return data;}
   async function saveEmrHistory(id,history,revision){
     if(!client)throw new Error('Backend not connected.');const {data,error}=await client.rpc('accu_save_emr_history',{p_encounter:id,p_history:history,p_revision:revision});if(error)throw error;return data;
   }
@@ -184,6 +193,14 @@
     if(!client)throw new Error('Backend not connected.');
     const {data,error}=await client.rpc('accu_save_paper_consultation',{p_local_id:localId,p_patch:patch});
     if(error)throw error;return data;
+  }
+  async function loadNewDiagnosticOrder(table,id){
+    const role=status.profile?.role,uid=status.user?.id;
+    if(!client||!uid||!(table==='lab_orders'?['Administrator','Medical Technologist'].includes(role):table==='radiology_orders'&&['Administrator','Radiologic Technologist','Radiologist'].includes(role)))throw new Error('Diagnostic worklist access denied.');
+    const {data,error}=await client.from(table).select('data').eq('local_id',id).maybeSingle();if(error)throw error;if(!data)return null;
+    const p=await client.from('patients').select('data,mrn,updated_at').eq('local_id',data.data.patientId).maybeSingle();if(p.error)console.warn('Patient identity refresh unavailable',p.error.message);
+    if(status.user?.id!==uid||status.profile?.role!==role)throw new Error('Session changed.');
+    return {order:data.data,patient:p.data?mapPatient(p.data):null};
   }
   async function insertPaperOrder(table,order){
     if(!client||!['lab_orders','radiology_orders'].includes(table))throw new Error('Invalid order table.');
@@ -358,5 +375,5 @@
     return communicationsChannel;
   }
   async function unsubscribeCommunications(){if(client&&communicationsChannel){await client.removeChannel(communicationsChannel);communicationsChannel=null}}
-  window.ACCUBackend={getPaidDetails,editPaidDetails,cancelEncounter,changeCashierHandoff,loadCorrectionHistory,payCashierHandoff,configured,client,status,loadServiceCatalog,manageService,listArchivedPharmacy,archivePharmacyProduct,checkActivePharmacyCart,getProfile,signIn,signOut,loadWorkspace,syncWorkspace,loadPatientDirectory,lookupPatientMrn,savePatientIdentity,createEncounterIdentity,loadPatientEmr,saveEmrEncounter,saveEmrHistory,savePaperConsultation,insertPaperOrder,loadPhysicianClinical,listProfiles,listPhysicianDirectory,savePhysicianAssignment,createStaffUser,resetStaffPassword,updateStaffProfile,changeOwnPassword,updateOnlineOrderState,refreshPharmacyState,updateConsultQueue,updateConsultIntake,doctorReadyForPatient,markCashierQueuePaid,loadCashierQueue,loadAuthActivity,sendPatientResult,loadCommunications,loadMessageRecipients,markNotificationRead,markAllNotificationsRead,sendInternalMessage,sendDepartmentMessage,subscribeCommunications,unsubscribeCommunications};
+  window.ACCUBackend={completeWithDiagnostics,loadPhysicianDiagnosticRequest,diagnosticPaymentStatus,loadNewDiagnosticOrder,getPaidDetails,editPaidDetails,cancelEncounter,changeCashierHandoff,loadCorrectionHistory,payCashierHandoff,configured,client,status,loadServiceCatalog,manageService,listArchivedPharmacy,archivePharmacyProduct,checkActivePharmacyCart,getProfile,signIn,signOut,loadWorkspace,syncWorkspace,loadPatientDirectory,lookupPatientMrn,savePatientIdentity,createEncounterIdentity,loadPatientEmr,saveEmrEncounter,saveEmrHistory,savePaperConsultation,insertPaperOrder,loadPhysicianClinical,listProfiles,listPhysicianDirectory,savePhysicianAssignment,createStaffUser,resetStaffPassword,updateStaffProfile,changeOwnPassword,updateOnlineOrderState,refreshPharmacyState,updateConsultQueue,updateConsultIntake,doctorReadyForPatient,markCashierQueuePaid,loadCashierQueue,loadAuthActivity,sendPatientResult,loadCommunications,loadMessageRecipients,markNotificationRead,markAllNotificationsRead,sendInternalMessage,sendDepartmentMessage,subscribeCommunications,unsubscribeCommunications};
 })();
