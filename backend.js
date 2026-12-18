@@ -200,6 +200,18 @@
     if(role==='Physician'&&!consultations.length)throw new Error('Patient is not assigned to your account.');
     return {patient:mapPatient(p.data),consultations,labs:l.map(x=>x.data).sort(byDate),rads:r.map(x=>x.data).sort(byDate),notes:n,histories:h,requests};
   }
+  async function loadPrescriptions(patientId){
+    if(!client||!status.user||!['Administrator','Physician'].includes(status.profile?.role))throw new Error('Clinical access required.');
+    const all=[];for(let start=0;;start+=200){const {data,error}=await client.from('clinical_prescriptions').select('*').eq('patient_local_id',patientId).order('created_at',{ascending:false}).order('id',{ascending:true}).range(start,start+199);if(error)throw error;all.push(...(data||[]));if((data||[]).length<200)break;}return all;
+  }
+  async function savePrescription(id,encounter,items,instructions){
+    if(!client||!status.user||status.profile?.role!=='Physician')throw new Error('Physician account required.');
+    const {data,error}=await client.rpc('accu_save_prescription',{p_id:id,p_encounter:encounter,p_items:items,p_instructions:instructions});if(error)throw error;return data;
+  }
+  async function voidPrescription(id,reason){
+    if(!client||!status.user||status.profile?.role!=='Physician')throw new Error('Physician account required.');
+    const {error}=await client.rpc('accu_void_prescription',{p_id:id,p_reason:reason});if(error)throw error;
+  }
   async function saveEmrEncounter(id,notes,revision,completion){
     if(!client)throw new Error('Backend not connected.');const {data,error}=await client.rpc('accu_save_emr_encounter',{p_encounter:id,p_notes:notes,p_revision:revision,p_completion:completion});if(error)throw error;return data;
   }
@@ -421,5 +433,5 @@
     return communicationsChannel;
   }
   async function unsubscribeCommunications(){if(client&&communicationsChannel){await client.removeChannel(communicationsChannel);communicationsChannel=null}}
-  window.ACCUBackend={loadDiagnosticPackages,saveDiagnosticPackage,createPackageHandoff,loadLabWorklist,loadReleasedLabPrint,completeWithDiagnostics,loadPhysicianDiagnosticRequest,diagnosticPaymentStatus,loadNewDiagnosticOrder,getPaidDetails,editPaidDetails,cancelEncounter,changeCashierHandoff,loadCorrectionHistory,payCashierHandoff,configured,client,status,loadServiceCatalog,manageService,listArchivedPharmacy,archivePharmacyProduct,checkActivePharmacyCart,getProfile,signIn,signOut,loadWorkspace,syncWorkspace,loadPatientDirectory,lookupPatientMrn,savePatientIdentity,createEncounterIdentity,loadPatientEmr,saveEmrEncounter,saveEmrHistory,savePaperConsultation,insertPaperOrder,loadPhysicianClinical,listProfiles,listPhysicianDirectory,savePhysicianAssignment,createStaffUser,resetStaffPassword,updateStaffProfile,changeOwnPassword,updateOnlineOrderState,refreshPharmacyState,updateConsultQueue,updateConsultIntake,doctorReadyForPatient,markCashierQueuePaid,loadCashierQueue,loadAuthActivity,sendPatientResult,loadCommunications,loadMessageRecipients,markNotificationRead,markAllNotificationsRead,sendInternalMessage,sendDepartmentMessage,subscribeCommunications,unsubscribeCommunications};
+  window.ACCUBackend={loadPrescriptions,savePrescription,voidPrescription,loadDiagnosticPackages,saveDiagnosticPackage,createPackageHandoff,loadLabWorklist,loadReleasedLabPrint,completeWithDiagnostics,loadPhysicianDiagnosticRequest,diagnosticPaymentStatus,loadNewDiagnosticOrder,getPaidDetails,editPaidDetails,cancelEncounter,changeCashierHandoff,loadCorrectionHistory,payCashierHandoff,configured,client,status,loadServiceCatalog,manageService,listArchivedPharmacy,archivePharmacyProduct,checkActivePharmacyCart,getProfile,signIn,signOut,loadWorkspace,syncWorkspace,loadPatientDirectory,lookupPatientMrn,savePatientIdentity,createEncounterIdentity,loadPatientEmr,saveEmrEncounter,saveEmrHistory,savePaperConsultation,insertPaperOrder,loadPhysicianClinical,listProfiles,listPhysicianDirectory,savePhysicianAssignment,createStaffUser,resetStaffPassword,updateStaffProfile,changeOwnPassword,updateOnlineOrderState,refreshPharmacyState,updateConsultQueue,updateConsultIntake,doctorReadyForPatient,markCashierQueuePaid,loadCashierQueue,loadAuthActivity,sendPatientResult,loadCommunications,loadMessageRecipients,markNotificationRead,markAllNotificationsRead,sendInternalMessage,sendDepartmentMessage,subscribeCommunications,unsubscribeCommunications};
 })();

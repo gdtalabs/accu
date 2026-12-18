@@ -1,28 +1,54 @@
-# ACCU v22 — Diagnostic packages / combos
-Based on ACCU v21, including the logo-first startup, clinical letterhead, v20 pharmacy features, OPD / OB-GYNE fields, patient records, and diagnostic worklists.
+# ACCU v23 — Clinical forms and physician prescriptions
+This is cumulative from v22 (packages, OPD/OB-GYNE, pharmacy filters, physician diagnostic requests, and logo-first startup). No inventory, existing payments, prices, patient records or staff accounts are cleared by this migration.
 
-## 1. Apply the database migration first (Supabase)
-Back up your database securely and test on a staging copy if possible. Do not use the go-live reset to install packages.
-
-1. Open SQL Editor and use **New query**.
-2. Run `supabase/00_check_prerequisites.sql` (read-only). Migrations 10–20 in the displayed list must be OK. Migration 21 may initially say MISSING.
-3. If 18, 19 or 20 is missing, install only the missing prerequisite SQL from your corrected v20 patch, in order. Do NOT rerun old migration 19 after installing migration 21: that would replace the package-aware payment/request functions.
-4. Open a new BLANK query, copy the entire `supabase/21_diagnostic_packages.sql` file from its first comment through its final SELECT and run once. Do not paste into part of an existing function. The migration is transactional; if an error occurs, stop and send the exact message. Do not remove prerequisite or role guards.
-5. Re-run the read-only checker: the package row should now say OK. This checks function/table presence, not comprehensive integration success.
-
-Migration 21 adds a separate package catalog and walk-in request mapping table. Existing services, historical orders and transactions are not rewritten. It updates the linked diagnostic request and payment RPCs, retaining existing authorization and billing checks. Staff accounts and inventory are not changed.
+## 1. Supabase (before committing frontend files)
+Back up securely and test in staging. Run each whole SQL file in a **separate, blank** SQL Editor query; never paste inside another function.
+1. Run `supabase/00_check_prerequisites.sql` (read-only). The listed migrations 10–21 must show OK; 22 may say MISSING. An OK check indicates presence, not proof of successful real-life behavior.
+2. If 21 alone is missing, run the included `supabase/21_diagnostic_packages.sql` AFTER prerequisites 10–20 are installed. If an earlier prerequisite is missing, stop and install only the appropriate missing prerequisite from the corrected v20 patch; do not reapply 19 after 21. If 21 is already OK, skip it.
+3. Run `supabase/22_clinical_prescriptions.sql` in its entirety. This creates a protected prescription history table and physician-only save/void functions. No historical rows are rewritten.
+4. Rerun the checker. Both 21 and 22 must show OK. If any SQL error appears, stop and send the exact error. Do not remove the prerequisite or security checks.
 
 ## 2. GitHub / Vercel
-After SQL succeeds, replace these root files in a single commit:
-- index.html
-- app.js
-- backend.js
-- service-worker.js
-- splash-loader.js
-- splash-loader.css
+In ONE commit replace `index.html`, `app.js`, `backend.js`, `service-worker.js`, `splash-loader.js`, `splash-loader.css`. Keep all existing assets and custom config: style.css, config.js, accu-logo.jpeg, icons, sounds, barcode/thermal receipt scripts, store files, manifest, etc. Merge custom changes rather than losing them. Deployment will update static cache to v23; sign out/close/reopen each installed PWA/tab and verify the latest version before using real records.
+Do not overwrite previous SQL files merely to install 22 and do not deploy v23 before SQL prerequisites are ready.
 
-They include the v21 startup and print changes. If you have custom HTML changes, merge these changes instead of overwriting them. Keep your existing config.js, style.css, accu-logo.jpeg, barcode/receipt scripts, manifest, sounds and all other assets. Wait for the deployment; close/reopen the installed PWA and refresh each workstation so every device uses v22. Old versions cannot correctly submit package-aware billing metadata. Do not deploy the new app before applying the SQL.
+## 3. Clinic letterhead
+Defaults: (0945) 168 5131 and labdiagnosticcenteraccu@gmail.com.
+Admin > Clinic / Diagnostics Profile: existing Display name and Address are retained. Clinical forms service phone/email can be changed here; save business profiles, verify sync and refresh. Blank clinic address is omitted. These fields are separate from the existing business contact, so receipt settings are not changed.
+Clinical letterhead applies to released lab print, final radiology print, patient record, OPD, electronic diagnostic requests, and the new forms.
 
+## 4. Blank paper forms — no patient/order/sale record created
+Consultations > Print Forms; Admin > Clinic / Diagnostics Profile > Print Forms; Lab/Radiology > Print Blank Form (existing request buttons).
+Choose form:
+- Laboratory Request / Radiology-X-ray Request
+- Ordinary prescription (Rx pad)
+- Medical Certificate
+- Medical Referral Form
+- Patient Instructions / Tagubilin (medications, home care, follow-up, return precautions)
+- Fit-to-work / school clearance (unmarked assessment options)
+Select A4 or short bond / Letter (8.5 x 11 in). Click Open Print Preview, then Print / Save as PDF. Use 100% scale, portrait, correct paper size, and turn off browser headers/footers. The compact diagnostic checklist is generated from active services in the selected department A-Z, excluding archived services. Choose a category if the catalog is very long. Preview attempts 2–4 columns; if space is insufficient, it warns rather than cutting off tests. Actual page count depends on catalog length, address, printer margins, and browser. Do not suppress extra pages or shrink text until illegible.
+For external services mark Outside facility and write the destination and other tests. Printing this blank form does not notify Cashier or create charges. For paper ACCU requests, staff encode the authorized request once via the existing paper-request workflow. The online electronic internal request is already sent to Cashier and departments; do not duplicate it.
+Standalone 7-page PDF sets are print-only generic templates (A4 and short bond). Because live catalog/settings are not accessible when generating them, the PDF clinic address is omitted and blank diagnostic checklist lines are provided. Print from the app for the actual saved address and current pre-listed tests.
+
+## 5. Physician-entered Rx (separate from POS)
+Open Consultations > Rx for an assigned encounter or Patient Record > Prescriptions > + New Prescription.
+- Ensure the assigned physician is linked to their own staff account and has a recorded PRC license number in Admin > Physician Directory.
+- Select an assigned, non-cancelled encounter. Patient identity comes from that encounter. Enter generic name, optional brand, strength, dosage form, dose, route, frequency, duration, and quantity for each medicine; add additional instructions. No automatic medicines, dosing, interaction screening or dispensing.
+- Review every field and confirm the clinician verification checkbox. Save & Open Print Preview saves a dated patient/physician/medicine snapshot with a unique reference. Print or save PDF and manually sign after reviewing the actual output. Reopening Prescriptions shows saved records; print again from the same record rather than creating a duplicate. No stored digital signature is provided.
+- Prescription history is accessible to the assigned physician and Admin (read-only); prescription creation, printing of a saved Rx and voiding in the UI are physician-only. The server checks the physician-to-encounter relationship and RLS restricts reads; do not share credentials.
+- If a mistake was saved, Void with reason. A voided record remains in history and cannot be printed again via this UI. Notify/reconcile any paper or exported copy with the patient and pharmacy; the system cannot retract a paper prescription or previously saved PDF. A corrected prescription requires a new record, not overwriting the previous one.
+- Ordinary prescriptions only; clinic must review format and applicable Philippine requirements before use. Do not use these forms for medicines requiring special prescription forms, and do not treat saved unsigned records as authenticated prescriptions. Medical certificates and clearance must be completed after clinical evaluation and manually signed. The other six templates are blank only; handwritten documents need to be retained through the clinic's records process. No automatic certificate or referral creation, fitness determination, medication safety validation, e-signature, dispensing, stock, or pharmacy billing integration is provided.
+
+## 6. Testing BEFORE real clients
+- Test blank forms on both A4/Letter with the live long service list, categories, logo, contact, actual printer preview. Test electronic internal/external requests; ensure no duplicate charges and full list visible.
+- With dummy users/patients, create a prescription with complete fields; ensure default dose is blank, validation blocks empty fields, proper patient/MRN/license/date and reference appear, no inventory/payment changes. Verify reprint uses the same saved record. Void with a reason, confirm history persists and printing blocked. Try another physician's encounter and a nonclinical user: server must deny changes and private reads. Verify Admin read-only and no automatic signature.
+- Check login splash, prior package flows, previous privacy rules, patient records, pharmacy filters, cashiers and released lab/radiology prints.
+- Local checks: JS syntax; VM regression tests for v20-v22 pharmacy, startup, role scope, diagnostic packages, new forms A-Z/categories/escaping and contact; PDF files rendered and confirmed seven pages each. Live Supabase SQL, RLS, actual browser/PWA print and actual printer behavior NOT executed in this environment. Do the above staging tests, including checking actual stored prescription data, before use.
+
+## 7. Go-live sample reset (optional, pre-launch ONLY)
+The updated scripts in go-live include clinical_prescriptions in the archive/clear targets and preserve the inventory, catalog (including packages), staff and settings. Use only after tests finish, secure independent backup, all devices signed out and closed, online orders paused, preview counts verified, and every targeted operational record confirmed to be sample data. Follow the explicit confirmation and optional dummy patient directory removal instructions; reconcile stock by actual count, not a blind rollback. Never run automatically with this migration or after starting actual transactions. No sequences are reset.
+
+## Prior package workflow reference
 ## 3. Admin: create packages
 Go to Admin > Service Catalog / Services Offered > Packages / Combos > + Create Package.
 - Name the package.
@@ -58,16 +84,3 @@ Each selected package produces only its configured total. For a fixed-price bund
 - Submitted requests and paid records retain snapshot prices and package labels. The package catalog is not a tax invoice.
 - Existing linked-request limitation remains: do not cancel only the billing row or edit individual tests of an already submitted package. Coordinated clinical cancellation/financial correction is not included. Use an authorized administrator and verified clinical/accounting correction procedure.
 
-## 7. Test before real operations
-Test on staging or a verified backup, using only dummy patients:
-- Create laboratory-only, radiology-only, and mixed packages, both Sum and Fixed. Confirm archive/inactive member handling, name uniqueness and stale edits.
-- Example calculation only: member prices 350 + 180 + 150 = 680; fixed price 600, total component amounts must equal exactly 600. Verify regular standalone prices still unchanged.
-- Submit physician internal package; verify cashier sees one handoff, MedTech and Radiology get the correct individual tests; complete payment and check payment status/notifications. Try choosing the same test individually and within a package: reject.
-- Submit external request and print; it should not create an ACCU diagnostic charge.
-- Encode a separate authorized walk-in package from each permitted role; check the written reference, existing patient, department restrictions and duplicate prevention. Reopen payment after catalog edit and verify historical package total is unchanged.
-- Verify physician patient scoping, MedTech released result print, A4 letterhead, and prior pharmacy POS / staff features.
-- Verify fixed-price allocation on receipt, departmental reports, and partial refund calculation before use. This version does not implement a separate coordinated cancellation UI.
-- Local validation: JavaScript syntax and VM mocks for package pricing, stale/unavailable catalog selections, department filtering, overlap checks, versioned selection payload and labels; v20/v21 regression tests. Live Supabase SQL execution, actual role/RLS behavior, concurrency under production load, and browser/print visual layout have NOT been tested. Do not skip actual end-to-end tests.
-
-## 8. Optional sample reset — updated for v22
-The separate go-live preview/reset scripts in this ZIP supersede v20 reset scripts. They include diagnostic_package_handoffs in the sample archive/clear allowlist, and preserve diagnostic_packages (the configured package catalog). Run only after all sample workflows are complete, after confirming no real transactions or patients are in the targeted data, after making a secure independent backup, signing out ALL devices, and pausing online orders. Preview first, follow confirmation/optional dummy patient instructions, then reconcile actual inventory stock manually. Do NOT run reset as part of the ordinary SQL migration or after going live.
