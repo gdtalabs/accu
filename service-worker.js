@@ -1,6 +1,6 @@
-const CACHE_NAME='accu-static-operations-clinical-v20';
+const CACHE_NAME='accu-static-loading-print-v21';
 const STATIC_ASSETS=[
-  './','./index.html','./style.css','./app.js','./backend.js','./splash-loader.css','./splash-loader.js',
+  './','./index.html','./style.css','./app.js?v=21','./backend.js?v=21','./splash-loader.css','./splash-loader.js?v=21',
   './pharmacy-barcode.js','./pharmacy-58mm-receipt.js','./accu-logo.jpeg','./manifest.webmanifest',
   './icons/icon-192.png','./icons/icon-512.png','./sounds/notification.wav','./sounds/urgent.wav',
   './store.html','./store.css','./store.js'
@@ -12,6 +12,12 @@ self.addEventListener('fetch',event=>{
   const url=new URL(req.url);if(url.origin!==self.location.origin)return;
   const allowed=STATIC_ASSETS.some(asset=>new URL(asset,self.registration.scope).href===url.href);
   if(!allowed)return;
+  if(url.search==='?v=21'){
+    event.respondWith(caches.open(CACHE_NAME).then(async cache=>{
+      const cached=await cache.match(req);if(cached)return cached;
+      const fresh=await fetch(req);if(fresh.ok)await cache.put(req,fresh.clone());return fresh;
+    }));return;
+  }
   event.respondWith(fetch(req).then(async res=>{if(res&&res.ok){try{const c=await caches.open(CACHE_NAME);await c.put(req,res.clone());}catch{}}return res}).catch(async()=>{const c=await caches.open(CACHE_NAME);return (await c.match(req))||Response.error()}));
 });
 self.addEventListener('notificationclick',event=>{event.notification.close();event.waitUntil(clients.matchAll({type:'window',includeUncontrolled:true}).then(list=>{for(const client of list){if('focus' in client)return client.focus()}return clients.openWindow('./index.html')}))});

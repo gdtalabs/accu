@@ -77,10 +77,24 @@
   async function loadWorkspace(){
     if(!client)return null;
     const tables=['patients','practitioners','encounters','lab_orders','radiology_orders','services','lab_supplies','lab_supply_movements','transactions','pharmacy_returns','diagnostic_refunds','online_orders','cashier_queue'];
-    const out={};
-    for(const t of tables){if(['patients','encounters','services','lab_orders','radiology_orders'].includes(t)){try{out[t]=await pagedRows(t);}catch(e){if(['lab_orders','radiology_orders'].includes(t)){console.warn('Diagnostic orders unavailable',e.message);out[t]=[];}else throw e;}continue;}const {data,error}=await client.from(t).select('*').order('created_at',{ascending:true});if(error){out[t]=[];continue}out[t]=data||[]}
-    try{out.medicines=await fetchMedicineRows()}catch(e){console.warn('Medicine inventory load skipped',e.message);out.medicines=[]}
-    const {data:settings,error:se}=await client.from('app_settings').select('*');if(se)throw se;
+    // Independent RLS-protected reads in a small concurrency pool, with paginated reads kept intact.
+    const uid=status.user?.id,role=status.profile?.role,out={};
+    if(!uid||!role)throw new Error('Sign in required.');
+    let settings;
+    const tasks=tables.map(t=>async()=>{
+      if(['patients','encounters','services','lab_orders','radiology_orders'].includes(t)||(role==='Physician'&&t==='practitioners')){
+        try{out[t]=await pagedRows(t);}
+        catch(e){if(role!=='Physician'&&['lab_orders','radiology_orders'].includes(t)){console.warn('Diagnostic orders unavailable',e.message);out[t]=[];}else throw e;}
+        return;
+      }
+      const {data,error}=await client.from(t).select('*').order('created_at',{ascending:true});
+      out[t]=error?[]:data||[];
+    });
+    tasks.push(async()=>{try{out.medicines=await fetchMedicineRows()}catch(e){console.warn('Medicine inventory load skipped',e.message);out.medicines=[]}});
+    tasks.push(async()=>{const {data,error}=await client.from('app_settings').select('*');if(error)throw error;settings=data});
+    let next=0;
+    await Promise.all(Array.from({length:Math.min(5,tasks.length)},async()=>{while(next<tasks.length){const task=tasks[next++];await task();}}));
+    if(status.user?.id!==uid||status.profile?.role!==role)throw new Error('Session changed. Sign in again.');
     const get=(k,fallback)=>settings?.find(x=>x.key===k)?.value||fallback;
     return {
       patients:out.patients.map(mapPatient), practitioners:out.practitioners.map(x=>x.data), consultations:out.encounters.map(mapEncounter), labOrders:out.lab_orders.map(x=>x.data), radiologyOrders:out.radiology_orders.map(x=>x.data), services:out.services.map(mapService), inventory:out.medicines.map(x=>x.data), labSupplies:out.lab_supplies.map(x=>x.data), labSupplyMovements:out.lab_supply_movements.map(x=>x.data), transactions:out.transactions.map(x=>x.data), pharmacyReturns:out.pharmacy_returns.map(x=>x.data), diagnosticRefunds:(out.diagnostic_refunds||[]).map(x=>x.data), onlineOrders:out.online_orders.map(x=>x.data), cashierQueue:(out.cashier_queue||[]).map(x=>({id:x.id,encounterId:x.encounter_local_id,encounter_local_id:x.encounter_local_id,patientId:x.patient_local_id,patient_local_id:x.patient_local_id,patientName:x.patient_name,patient_name:x.patient_name,queueNo:x.queue_no,queue_no:x.queue_no,doctorName:x.doctor_name,doctor_name:x.doctor_name,specialty:x.specialty,pfAmount:Number(x.pf_amount||0),pf_amount:Number(x.pf_amount||0),billingInstruction:x.billing_instruction,billing_instruction:x.billing_instruction,labItems:x.lab_items||[],lab_items:x.lab_items||[],labAmount:Number(x.lab_amount||0),lab_amount:Number(x.lab_amount||0),totalDue:Number(x.total_due||0),total_due:Number(x.total_due||0),status:x.status,transactionId:x.transaction_local_id,createdAt:x.created_at,rowVersion:x.updated_at})), clinic:get('clinic',{}), pharmacyEntity:get('pharmacyEntity',{}), meta:get('meta',{}), audit:[]
@@ -213,6 +227,19 @@
     const [orders,patients]=await Promise.all([pagedRows('lab_orders','data'),pagedRows('patients','data,mrn,updated_at')]);
     if(status.user?.id!==uid||status.profile?.role!==role)throw new Error('Session changed.');
     return {orders:orders.map(x=>x.data),patients:patients.map(mapPatient)};
+  }
+  async function loadReleasedLabPrint(orderId){
+    const uid=status.user?.id,role=status.profile?.role;
+    if(!client||!uid||role!=='Medical Technologist')throw new Error('Laboratory access required.');
+    const {data:row,error}=await client.from('lab_orders').select('local_id,data').eq('local_id',orderId).maybeSingle();
+    if(error)throw error;
+    const order=row?.data;
+    if(!order||order.status!=='Released'||!order.patientId)throw new Error('Released laboratory result not found.');
+    const patient=await client.from('patients').select('data,mrn,updated_at').eq('local_id',order.patientId).maybeSingle();
+    if(patient.error)throw patient.error;
+    if(!patient.data)throw new Error('Patient unavailable.');
+    if(status.user?.id!==uid||status.profile?.role!==role)throw new Error('Session changed.');
+    return {patient:mapPatient(patient.data),labs:[order],rads:[],consultations:[],notes:[],histories:[],requests:[]};
   }
   async function loadPhysicianClinical(){
     if(!client||status.profile?.role!=='Physician')throw new Error('Physician sign-in required.');
@@ -382,5 +409,5 @@
     return communicationsChannel;
   }
   async function unsubscribeCommunications(){if(client&&communicationsChannel){await client.removeChannel(communicationsChannel);communicationsChannel=null}}
-  window.ACCUBackend={loadLabWorklist,completeWithDiagnostics,loadPhysicianDiagnosticRequest,diagnosticPaymentStatus,loadNewDiagnosticOrder,getPaidDetails,editPaidDetails,cancelEncounter,changeCashierHandoff,loadCorrectionHistory,payCashierHandoff,configured,client,status,loadServiceCatalog,manageService,listArchivedPharmacy,archivePharmacyProduct,checkActivePharmacyCart,getProfile,signIn,signOut,loadWorkspace,syncWorkspace,loadPatientDirectory,lookupPatientMrn,savePatientIdentity,createEncounterIdentity,loadPatientEmr,saveEmrEncounter,saveEmrHistory,savePaperConsultation,insertPaperOrder,loadPhysicianClinical,listProfiles,listPhysicianDirectory,savePhysicianAssignment,createStaffUser,resetStaffPassword,updateStaffProfile,changeOwnPassword,updateOnlineOrderState,refreshPharmacyState,updateConsultQueue,updateConsultIntake,doctorReadyForPatient,markCashierQueuePaid,loadCashierQueue,loadAuthActivity,sendPatientResult,loadCommunications,loadMessageRecipients,markNotificationRead,markAllNotificationsRead,sendInternalMessage,sendDepartmentMessage,subscribeCommunications,unsubscribeCommunications};
+  window.ACCUBackend={loadLabWorklist,loadReleasedLabPrint,completeWithDiagnostics,loadPhysicianDiagnosticRequest,diagnosticPaymentStatus,loadNewDiagnosticOrder,getPaidDetails,editPaidDetails,cancelEncounter,changeCashierHandoff,loadCorrectionHistory,payCashierHandoff,configured,client,status,loadServiceCatalog,manageService,listArchivedPharmacy,archivePharmacyProduct,checkActivePharmacyCart,getProfile,signIn,signOut,loadWorkspace,syncWorkspace,loadPatientDirectory,lookupPatientMrn,savePatientIdentity,createEncounterIdentity,loadPatientEmr,saveEmrEncounter,saveEmrHistory,savePaperConsultation,insertPaperOrder,loadPhysicianClinical,listProfiles,listPhysicianDirectory,savePhysicianAssignment,createStaffUser,resetStaffPassword,updateStaffProfile,changeOwnPassword,updateOnlineOrderState,refreshPharmacyState,updateConsultQueue,updateConsultIntake,doctorReadyForPatient,markCashierQueuePaid,loadCashierQueue,loadAuthActivity,sendPatientResult,loadCommunications,loadMessageRecipients,markNotificationRead,markAllNotificationsRead,sendInternalMessage,sendDepartmentMessage,subscribeCommunications,unsubscribeCommunications};
 })();

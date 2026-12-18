@@ -1,5 +1,5 @@
 <!doctype html>
-<html lang="en">
+<html lang="en" class="accu-booting accu-auth-locked">
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
@@ -11,9 +11,44 @@
   <link rel="manifest" href="manifest.webmanifest" />
   <link rel="apple-touch-icon" href="icons/icon-192.png" />
   <title>ACCU Integrated Clinic System</title>
+  <link rel="preload" as="image" href="accu-logo.jpeg" fetchpriority="high" />
+  <style>/* Critical first paint: no login/workspace flash, even while scripts are downloading. */
+html.accu-booting,html.accu-booting body{margin:0;overflow:hidden;background:#fff}
+html.accu-booting body > :not(#accuStartupSplash){display:none!important}
+html.accu-auth-locked:not(.accu-booting) body > :not(#authGate):not(#passwordGate):not(#accuStartupSplash){display:none!important}
+#accuStartupSplash{position:fixed;inset:0;z-index:2147483647;display:grid;place-items:center;background:#fff;color:#0b4a82}
+#accuStartupSplash[hidden],#accuStartupRetry[hidden]{display:none!important}
+.accu-splash-inner{width:min(84vw,340px);text-align:center}
+.accu-splash-logo{width:min(72vw,280px);max-height:150px;object-fit:contain;display:block;margin:0 auto 20px}
+.accu-splash-loader{width:25px;height:25px;margin:0 auto;border:3px solid #dce8ef;border-top-color:#0b4a82;border-radius:50%;animation:accuSplashSpin .7s linear infinite}
+#accuStartupMessage{font:14px system-ui,sans-serif;margin:12px 0;color:#41566b}
+#accuStartupRetry{border:1px solid #0b4a82;background:#fff;color:#0b4a82;border-radius:8px;padding:9px 18px;cursor:pointer;font:600 14px system-ui,sans-serif}
+@keyframes accuSplashSpin{to{transform:rotate(360deg)}}
+@media(prefers-reduced-motion:reduce){.accu-splash-loader{animation:none}}
+</style>
+  <link rel="preconnect" href="https://cdn.jsdelivr.net" crossorigin />
   <link rel="stylesheet" href="style.css" />
 </head>
 <body>
+  <div id="accuStartupSplash" role="status" aria-label="Loading secure workspace">
+    <div class="accu-splash-inner">
+      <img class="accu-splash-logo" src="accu-logo.jpeg" alt="ACCU" fetchpriority="high" />
+      <div class="accu-splash-loader" aria-hidden="true"></div>
+      <p id="accuStartupMessage" aria-live="polite"></p>
+      <button id="accuStartupRetry" type="button" hidden>Reload page</button>
+      <noscript>JavaScript is required to use ACCU.</noscript>
+    </div>
+  </div>
+  <script>
+    setTimeout(function(){
+      if(!window.ACCUStartup&&document.documentElement.classList.contains('accu-booting')){
+        var message=document.getElementById('accuStartupMessage'),retry=document.getElementById('accuStartupRetry');
+        message.textContent='Connection is taking longer than usual.';
+        retry.hidden=false;retry.onclick=function(){location.reload()};
+      }
+    },15000);
+  </script>
+  <script src="splash-loader.js?v=21" defer></script>
   <header class="mobile-header">
     <button id="menuBtn" class="icon-btn" aria-label="Open navigation">☰</button>
     <div class="mobile-brand">
@@ -108,7 +143,7 @@
   <nav id="mobileBottomNav" class="mobile-bottom-nav" aria-label="Mobile navigation"></nav>
 
   <div id="modalRoot"></div>
-  <div id="authGate" class="auth-gate">
+  <div id="authGate" class="auth-gate" hidden>
     <div class="auth-card">
       <img src="accu-logo.jpeg" alt="ACCU logo" />
       <div class="auth-kicker">ACCU Laboratory and Diagnostic Center</div>
@@ -135,10 +170,11 @@
       <p id="passwordChangeError" class="auth-error"></p>
     </div>
   </div>
-  <script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2"></script>
-  <script src="config.js"></script>
-  <script src="backend.js"></script>
-  <script src="app.js"></script>
-  <script src="pharmacy-barcode.js"></script>
+  <script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2" defer></script>
+  <script src="config.js" defer></script>
+  <script src="backend.js?v=21" defer></script>
+  <script src="app.js?v=21" defer></script>
+  <script src="pharmacy-barcode.js" defer></script>
+  <script src="pharmacy-58mm-receipt.js" defer></script>
 </body>
 </html>
