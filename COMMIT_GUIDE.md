@@ -1,28 +1,69 @@
-# ACCU 19 — Physician Diagnostic Requests
+# ACCU v20 — Pharmacy inventory, diagnostic worklists, printing and OB-GYNE clinical notes
 
-Based on the Diagnostic Catalog & Notifications patch (18). Back up production and finish ongoing transactions first. Apply to a test project if possible. The SQL must succeed before deploying the matching frontend; update all workstations together. Never replace config.js. No Edge Function change.
+**Based on the saved December 14 v19 app.js, backend.js and service-worker.js.** This is a replacement-file commit patch, not a new installation. Do not replace config.js or reinitialize your database. Deploy these three files together.
 
-## Install
-1. Supabase SQL Editor: run `supabase/19_physician_diagnostic_requests.sql` in full. Requires migrations 10–18, particularly 11, 16, 17 and 18. The final SELECT checks the request-history table and submit RPC. If any error occurs, stop; the SQL uses a transaction. Do not rerun the original schema or delete existing records.
-2. GitHub repository root: replace `app.js`, `backend.js`, `service-worker.js` from this folder. Keep all other files including pharmacy barcode/thermal printing, index.html, config.js, assets, online store and Edge Functions.
-3. Refresh the deployed site on every workstation. Log in with linked physician and staff test accounts.
+## 1. Supabase first (before uploading the JS files)
 
-## Workflow
-- Physician opens an assigned patient's consultation, ticks active services in categorized/A–Z search, and chooses Within ACCU or Outside facility. External mode accepts additional tests not in the catalog, one per line. One destination per encounter in this version; mixed internal/external requests in one submission are not implemented. Use existing paper workflow separately for an additional outside request if needed.
-- Complete Consultation saves private EMR notes and request atomically; Complete & Print Request additionally opens printable A4 form (use browser Print/Save PDF). Save Notes Only/Print OPD do not send or save selected tests, with a warning if selections are present. Reprint from completed encounter via Patient Record → Consultations → Edit Notes → Reprint Request.
-- Internal: creates one lab order and/or one radiology order, one pending cashier handoff including PF plus diagnostic snapshots, and department notifications on successful commit. Cashier opens Clinic / Lab POS → Pending Consultation & Diagnostic Charges → Load Charges → payment. Do not manually charge or encode the same request again. One locked linked payment; price/type/ID/name/tax snapshot validated by RPC. Legacy manual transactions remain supported and do not have full duplicate detection.
-- External: saved for printing, no ACCU diagnostic order or charge, no MedTech/Radiology notification. Existing PF-only workflow still applies. Print and have physician sign where required. External facility determines its own charges. Internal copies also say do not re-encode.
-- Diagnostic worklist: sound notification at request creation and another when linked payment is recorded. Check payment button reads live status via a department-scoped RPC. Worklist actions are not blocked by payment (follow clinic policy). Alerts require an active Realtime subscription and sound permission; closed-app push is not included.
-- Internal request cancellation via cashier alone is blocked to avoid leaving unbilled active orders; PF corrections remain available with existing reason history. Coordinated diagnostic cancellation/reversal is not implemented. Existing refund and paper-request workflows remain.
-- Existing doctor-specific patient visibility policies and physician direct order-write guards remain. New request table has own-assignment RLS; creation uses narrow validated security-definer RPC. Legacy mark-only cashier RPC is revoked; current UI uses atomic pay RPC. No migration rewrites historical clinical or sales rows.
+1. Open SQL Editor, New Query, and run `supabase/00_check_prerequisites.sql`.
+2. If the earlier physician request migration failed, do not skip the dependency check. Check that 10 (physician privacy), 11 (EMR), 13 (MRN), 15 (service catalog), 16 (cashier audit), 17 (OPD) and 18 (notifications) were successfully installed. The diagnostic result identifies missing functions; it cannot establish that every historical migration fully ran. Use the earlier matching SQL file for any missing prerequisite, starting with the earliest. Do not blindly rerun all old migrations, because old function definitions can replace newer ones.
+3. If 19 is MISSING and all its prerequisites have been successfully applied, run the bundled `19_physician_diagnostic_requests.sql` in a new query. If migration 19 is already installed, do not rerun it. Rerun the prerequisite check and confirm all are OK. If a migration fails, stop and send the exact error.
+4. Run `20_obgyne_clinical_fields.sql` in a new query. It extends the existing private EMR save function's allowed text fields, retaining assigned-physician access, record revisions, atomic completion and audit trail. No historical data is deleted.
 
-## Test before production
-1. Two physician accounts with distinct patients: confirm unassigned encounter request denied even via RPC; assigned account can submit.
-2. Check CBC and X-ray in a dummy visit; search/switch sorting; selections retained. Complete once; one lab and one radiology order, one billing handoff. A second submission must fail (closed encounter).
-3. Confirm correct departments receive only their requests; compare cashier total to configured PF + snapshots; load and pay once. Try stale/duplicate payment, changed price, wrong item, and PF correction. Verify payment status from MedTech and RadTech.
-4. Outside facility with a custom test: complete & print; confirm saved request/reprint, PF-only (if applicable), no diagnostic order/charge/notification.
-5. No selected test: verify legacy completion and paper request. Save Notes Only and OPD printing must not send requests. Verify historical result views and pharmacy scanner still work.
-6. Check catalog edits and archive after opening a form: submission of stale service revision must fail and roll back. Test network interruption and refresh worklists before retrying.
+## 2. GitHub / Vercel
 
-## Test scope / limitations
-JavaScript syntax and mock helper tests (selection, internal total, outside custom tests, print content/escaping, payment button) passed. SQL was inspected and static integration markers checked; PostgreSQL/Supabase execution, RLS, browser end-to-end flow, printer, physical device, concurrent checkout and live Realtime delivery have NOT been tested. Existing diagnostic status/result updates still use the prior bulk sync implementation; this does not resolve all legacy concurrency issues. No direct production connection or deployment was made.
+Upload and replace the existing root files:
+- app.js
+- backend.js
+- service-worker.js
+
+The SQL files are for the Supabase SQL Editor; keeping them in your GitHub supabase folder as records is optional. **Do not run the go-live reset as part of deployment.** Keep the existing HTML, config, barcode/receipt scripts, CSS and other assets. Commit the three JS replacements together. Wait for Vercel deployment; sign out, hard refresh or close/reopen installed PWAs on each workstation, then sign back in.
+
+## 3. New features
+
+**Pharmacy → Products & Inventory**
+- Product A–Z by displayed/generic product name, then brand and batch expiry. Applies to inventory, POS browse/search, barcode management and recently deleted product lists.
+- Filter buttons with counts: All products, Expired, Expires within 90 days, Out of stock, Reorder, No selling price. Filters combine with product search; counts are per active inventory/batch record. A batch may match multiple filters.
+- Expiry date is interpreted in the Philippines: today is not past expiry. The 90-day window includes today's date and day 90. Reorder = quantity at or below the configured reorder point, including zero. No price = blank, null, nonnumeric, zero or negative selling price for review; this does not change historical prices or your sale policy. No purchase cost is shown to Pharmacy Assistants.
+
+**Physician → Consultations → Lab / Imaging Request**
+- Open an active assigned encounter, use the shortcut, search tests and tick the A–Z list (category grouping remains optional).
+- Select Within ACCU or Outside facility. Complete Consultation sends the internal request atomically, together with the PF/diagnostic charge to Cashier and notification/worklist to MedTech/Radiology. The external selection saves a printable request and does not create ACCU diagnostic charges. No separate request is submitted by Save Notes Only.
+- This retains v19's one-request/destination-per-encounter rule. No ordering after completion or automatic re-encoding; use signed paper/review if an additional order is needed until a multi-request workflow is designed.
+- Patient Record → Requests shows stored electronic and external requests with print option.
+- OB-GYNE encounters get expanded optional GTPAL, prior pregnancy outcomes, LMP/AOG/EDD, menstrual, gynecologic, contraception/reproductive, prenatal history and focused abdominal, fetal, breast, pelvic/cervical, consent/chaperone fields. No assumed normal findings or automatic clinical decisions. Providers should review for clinic-specific protocols.
+
+**Cashier → Clinic / Diagnostic POS**
+- All catalog services A–Z, with search by name, type or category. Pending handoff service names A–Z; patient payment queue remains chronological.
+- Use Load Charges for the pending electronic request, rather than adding its tests again. Existing handoff and payment validation are retained.
+
+**Laboratory → Orders**
+- MedTech and physician see the electronic order label. Physician sees only patients scoped to their account. Search by patient, MRN, order reference, tests, status or requesting clinician; filter electronic, paper, released or pending orders. Refresh orders if a notification was missed. Worklist remains newest date first (then patient A–Z); listed tests are alphabetical.
+- MedTech can check payment status through the existing database function, not another charge. Release/results encoding remains a MedTech function.
+
+**Clinical printing**
+- In Patient Record: Print Patient Record, Print OPD Form, Print Request, Print released lab results and final radiology reports. A released lab result has a print shortcut in the physician worklist.
+- A4 print or Save as PDF via browser print dialog. Patient/encounter identifiers and saved result components are included. The full record includes assigned consultations and medical history plus released/final results. Unreleased results are not printed. These are clinical record copies, not separately authenticated lab reports or official PhilHealth forms.
+
+## 4. Go-live reset — separate and optional
+
+Since all current encounters and transactions are test samples, but catalog, actual inventory, staff and settings must remain, see `go-live/01_preview_sample_data.sql` and `go-live/02_archive_and_clear_samples.sql`.
+
+1. Schedule downtime: stop taking online orders, sign out and close EVERY ACCU tab/PWA on every device. Wait for existing writes; do not allow old in-memory data to sync back after reset.
+2. Back up the database independently using a secure, authorized backup/export method. Save inventory quantities separately for reconciliation. These backups may contain sensitive information: keep them access-controlled, not in a public repository.
+3. Run the preview and verify ALL targeted operational rows are test data. Also verify any online orders and supply movements are samples. If anything is real, STOP; this script does not identify individual samples.
+4. Read the reset file. It is deliberately disabled until you replace the confirmation value `NOT CONFIRMED` with `ALL OPERATIONAL RECORDS ARE TEST DATA`. Default preserves patient directory/MRN. Set `clear_dummy_patient_directory` to true ONLY if every patient registration is a dummy and you intend to delete them too. Patient notes, histories and visits are archived and cleared either way; no sequences are reset.
+5. Run the entire reset script ONCE, using a new SQL Editor query (not the application or a recurring migration). It locks/archives/deletes the allowed sample operational data in one transaction, rolls back on unexpected FK dependencies/DELETE triggers, doesn't use CASCADE, and keeps a private, RLS-protected archive under `accu_prelaunch_archive`. An archive is not a substitute for an independent verified backup. Preserve security/audit and login logs, staff messages, actual inventory, lab supplies, store catalog, services, staff and settings. It clears sample-linked operational notification categories but not unrelated staff alerts.
+6. Check the returned archive batch counts and run preview again. Confirm transactions, cashier queue, consultations, lab/radiology orders, requests, returns/refunds and operational movements are zero; verify inventory/service/staff counts are unchanged. If any error occurs, STOP and do not change dependency guards.
+7. Physically count every stock batch and reconcile current quantities through the authorized inventory screens. This reset intentionally does not add test-sale quantities back, to avoid double-restocking (returns, manual edits, spoilage and online orders may already have affected counts). Verify selling prices, reorder levels, stock, expiry and barcode labels before start.
+8. Sign in afresh on all devices; verify blank operational queues and reports. Start recording real transactions only after approval. Do not run the reset again after going live. Securely retain the archive/backup only as long as appropriate for your clinic; arrange any restoration with a database administrator.
+
+## 5. Test checklist on staging before go-live
+
+- Check sample products with expired, today/day-90, zero quantity, reorder level and blank/zero price. Verify search works with filters and A–Z catalog; verify pharmacy assistant cannot see costs.
+- Create an assigned OB-GYNE test encounter. Save notes, reload, and verify all entered fields persist and print; ensure other specialists do not see OB-specific form fields.
+- In a test encounter choose CBC and ALT internally, complete consultation, verify cashier handoff PF + correct diagnostic total, MedTech order notification and payment status; do not re-encode. Pay and confirm worklist updates; encode/release a test result. Physician should see and print released result, but not unreleased values. Verify a different physician cannot access this patient's data.
+- Test an external request: print request, no internal diagnostic order, only PF handoff where applicable.
+- Test print using A4 preview and verify layout, results and patient identity before real use.
+- When test workflows are complete, execute the optional reset procedure above only if all data remains sample.
+
+Validation performed locally: JavaScript syntax checks and mocked-function tests of filtering, A–Z sorting, Philippine expiry date, physician-scoped order search, OB field rendering, and release-only record print. Browser visual rendering and live Supabase migrations/payment/role enforcement have not been executed in this environment. SQL reset is designed to fail safely if your actual schema differs. Test on a staging or verified backup before production use.
