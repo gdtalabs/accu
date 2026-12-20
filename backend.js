@@ -29,6 +29,28 @@
     return profile;
   }
   async function signOut(){if(client&&status.user){await logAuthActivity('LOGOUT',{source:'web'});await client.auth.signOut()}status.user=null;status.profile=null}
+  let inventoryBaseline=new Map(), inventoryViewBaseline=new Map(), inventoryBaselineUser=null;
+  function setInventoryBaseline(rows){inventoryBaselineUser=status.user?.id;inventoryBaseline=new Map(rows.map(r=>[r.local_id,JSON.parse(JSON.stringify(r.data))]));acceptInventoryView(rows.map(r=>r.data));}
+  function acceptInventoryView(rows){inventoryViewBaseline=new Map(rows.map(x=>[x.id,JSON.parse(JSON.stringify(x))]));}
+  function canonical27(x){if(Array.isArray(x))return x.map(canonical27);if(x&&typeof x==='object')return Object.fromEntries(Object.keys(x).sort().map(k=>[k,canonical27(x[k])]));return x}
+  function same27(a,b){return JSON.stringify(canonical27(a))===JSON.stringify(canonical27(b))}
+  async function refreshOpsInventory(){const rows=await fetchMedicineRows();setInventoryBaseline(rows);if(['Administrator','Pharmacist'].includes(status.profile?.role))await syncStoreCatalog(rows.map(r=>r.data));return rows.map(r=>r.data)}
+  async function saveChangedInventory(inventory){
+    if(inventoryBaselineUser!==status.user?.id)throw new Error('Refresh inventory before changing stock.');
+    for(const item of inventory||[]){
+      const before=inventoryBaseline.get(item.id)||null, prior=inventoryViewBaseline.get(item.id)||null;
+      if(same27(prior,item))continue;
+      const changed=prior?Object.fromEntries(Object.entries(item).filter(([k,v])=>!same27(v,prior[k]))):item;
+      const after=before?{...before,...changed}:item;
+      const {data,error}=await client.rpc('accu27_save_product',{p_id:item.id,p_before:before,p_after:after});
+      if(error)throw error;inventoryBaseline.set(item.id,data);inventoryViewBaseline.set(item.id,JSON.parse(JSON.stringify(item)));
+    }
+  }
+  async function persistManualSale(txn){
+    if(txn.entity==='pharmacy'){const {data,error}=await client.rpc('accu27_pharmacy_checkout',{t:txn});if(error)throw error;return data;}
+    const {error}=await client.from('transactions').insert({local_id:txn.id,stable_uuid:txn.uuid,data:txn});
+    if(error)throw error;return txn;
+  }
   async function fetchMedicineRows(){
     const role=status.profile?.role||'';
     const rows=[];
@@ -107,6 +129,7 @@
     let next=0;
     await Promise.all(Array.from({length:Math.min(5,tasks.length)},async()=>{while(next<tasks.length){const task=tasks[next++];await task();}}));
     if(status.user?.id!==uid||status.profile?.role!==role)throw new Error('Session changed. Sign in again.');
+    setInventoryBaseline(out.medicines);
     const get=(k,fallback)=>settings?.find(x=>x.key===k)?.value||fallback;
     return {
       patients:out.patients.map(mapPatient), practitioners:out.practitioners.map(x=>x.data), consultations:out.encounters.map(mapEncounter), labOrders:out.lab_orders.map(x=>x.data), radiologyOrders:out.radiology_orders.map(x=>x.data), services:out.services.map(mapService), inventory:out.medicines.map(x=>x.data), labSupplies:out.lab_supplies.map(x=>x.data), labSupplyMovements:out.lab_supply_movements.map(x=>x.data), transactions:out.transactions.map(x=>x.data), pharmacyReturns:out.pharmacy_returns.map(x=>x.data), diagnosticRefunds:(out.diagnostic_refunds||[]).map(x=>x.data), onlineOrders:out.online_orders.map(x=>x.data), cashierQueue:(out.cashier_queue||[]).map(x=>({id:x.id,encounterId:x.encounter_local_id,encounter_local_id:x.encounter_local_id,patientId:x.patient_local_id,patient_local_id:x.patient_local_id,patientName:x.patient_name,patient_name:x.patient_name,queueNo:x.queue_no,queue_no:x.queue_no,doctorName:x.doctor_name,doctor_name:x.doctor_name,specialty:x.specialty,pfAmount:Number(x.pf_amount||0),pf_amount:Number(x.pf_amount||0),billingInstruction:x.billing_instruction,billing_instruction:x.billing_instruction,labItems:x.lab_items||[],lab_items:x.lab_items||[],labAmount:Number(x.lab_amount||0),lab_amount:Number(x.lab_amount||0),totalDue:Number(x.total_due||0),total_due:Number(x.total_due||0),status:x.status,transactionId:x.transaction_local_id,createdAt:x.created_at,rowVersion:x.updated_at})), clinic:get('clinic',{}), pharmacyEntity:get('pharmacyEntity',{}), meta:get('meta',{}), audit:[]
@@ -150,6 +173,7 @@
       client.from('online_orders').select('*').order('created_at',{ascending:true})
     ]);
     if(o.error)throw o.error;
+    setInventoryBaseline(medicineRows||[]);
     return {inventory:(medicineRows||[]).map(x=>x.data),onlineOrders:(o.data||[]).map(x=>x.data)};
   }
   async function syncWorkspace(db,action,role){
@@ -157,14 +181,14 @@
     const appRole=role||status.profile?.role||'Unknown';
     const rows=(arr,extra={})=>(arr||[]).map(x=>({local_id:x.id||x.localId||crypto.randomUUID(),stable_uuid:x.uuid||null,data:x,...extra}));
     const full=(table,arr)=>upsertRows(table,rows(arr));
-    const insertOnly=(table,arr)=>upsertRows(table,rows(arr),{ignoreDuplicates:true});
+    const insertOnly=async(table,arr)=>{if(!await upsertRows(table,rows(arr),{ignoreDuplicates:true}))throw new Error(table+' save failed');};
 
     if(appRole==='Administrator'){
       // Patients and encounters are saved individually by their authorized workflows.
       await full('practitioners',db.practitioners);
       // Diagnostic order updates use the protected per-order workflow RPCs.
-      await full('medicines',db.inventory); await full('lab_supplies',db.labSupplies); await full('lab_supply_movements',db.labSupplyMovements);
-      await insertOnly('transactions',db.transactions.filter(t=>!t.sourceEncounterId)); await full('pharmacy_returns',db.pharmacyReturns); await insertOnly('diagnostic_refunds',db.diagnosticRefunds||[]); await syncStoreCatalog(db.inventory);
+      await saveChangedInventory(db.inventory); await full('lab_supplies',db.labSupplies); await full('lab_supply_movements',db.labSupplyMovements);
+      await insertOnly('transactions',db.transactions.filter(t=>!t.sourceEncounterId)); await insertOnly('pharmacy_returns',db.pharmacyReturns); await insertOnly('diagnostic_refunds',db.diagnosticRefunds||[]); await syncStoreCatalog((await fetchMedicineRows()).map(x=>x.data));
       for(const [key,value] of Object.entries({clinic:db.clinic,pharmacyEntity:db.pharmacyEntity,meta:db.meta})){
         const {error}=await client.from('app_settings').upsert({key,value},{onConflict:'key'}); if(error)console.warn('Settings sync skipped',key,error.message);
       }
@@ -177,9 +201,9 @@
     }else if(appRole==='Radiologic Technologist'||appRole==='Radiologist'){
       // Radiology reports and status are saved via versioned RPCs only.
     }else if(appRole==='Pharmacist'){
-      await full('medicines',db.inventory); await insertOnly('transactions',db.transactions.filter(t=>!t.sourceEncounterId)); await insertOnly('pharmacy_returns',db.pharmacyReturns); await syncStoreCatalog(db.inventory);
+      await saveChangedInventory(db.inventory); await insertOnly('transactions',db.transactions.filter(t=>!t.sourceEncounterId)); await insertOnly('pharmacy_returns',db.pharmacyReturns); await syncStoreCatalog((await fetchMedicineRows()).map(x=>x.data));
     }else if(appRole==='Pharmacy Assistant'){
-      await syncStockQuantities(db.inventory); await insertOnly('transactions',db.transactions.filter(t=>!t.sourceEncounterId)); await insertOnly('pharmacy_returns',db.pharmacyReturns);
+      await saveChangedInventory(db.inventory); await insertOnly('transactions',db.transactions.filter(t=>!t.sourceEncounterId)); await insertOnly('pharmacy_returns',db.pharmacyReturns);
     }else if(appRole==='Cashier'){
       await insertOnly('transactions',db.transactions.filter(t=>!t.sourceEncounterId)); await insertOnly('diagnostic_refunds',db.diagnosticRefunds||[]);
     }
@@ -464,5 +488,5 @@
     return communicationsChannel;
   }
   async function unsubscribeCommunications(){if(client&&communicationsChannel){await client.removeChannel(communicationsChannel);communicationsChannel=null}}
-  window.ACCUBackend={updateLabWorkflow,updateRadiologyStatus,loadRadiologyReview,saveRadiologyReview,loadRadiologyWorklist,loadFinalRadiologyPrint,loadPrescriptions,savePrescription,voidPrescription,loadDiagnosticPackages,saveDiagnosticPackage,createPackageHandoff,loadLabWorklist,loadReleasedLabPrint,completeWithDiagnostics,loadPhysicianDiagnosticRequest,diagnosticPaymentStatus,loadNewDiagnosticOrder,getPaidDetails,editPaidDetails,cancelEncounter,changeCashierHandoff,loadCorrectionHistory,payCashierHandoff,configured,client,status,loadServiceCatalog,manageService,listArchivedPharmacy,archivePharmacyProduct,checkActivePharmacyCart,getProfile,signIn,signOut,loadWorkspace,syncWorkspace,loadPatientDirectory,lookupPatientMrn,savePatientIdentity,createEncounterIdentity,loadPatientEmr,saveEmrEncounter,saveEmrHistory,savePaperConsultation,loadPhysicianClinical,listProfiles,listPhysicianDirectory,savePhysicianAssignment,createStaffUser,resetStaffPassword,updateStaffProfile,changeOwnPassword,updateOnlineOrderState,refreshPharmacyState,updateConsultQueue,updateConsultIntake,doctorReadyForPatient,markCashierQueuePaid,loadCashierQueue,loadAuthActivity,sendPatientResult,loadCommunications,loadMessageRecipients,markNotificationRead,markAllNotificationsRead,sendInternalMessage,sendDepartmentMessage,subscribeCommunications,unsubscribeCommunications};
+  window.ACCUBackend={acceptInventoryView,refreshOpsInventory,persistManualSale,updateLabWorkflow,updateRadiologyStatus,loadRadiologyReview,saveRadiologyReview,loadRadiologyWorklist,loadFinalRadiologyPrint,loadPrescriptions,savePrescription,voidPrescription,loadDiagnosticPackages,saveDiagnosticPackage,createPackageHandoff,loadLabWorklist,loadReleasedLabPrint,completeWithDiagnostics,loadPhysicianDiagnosticRequest,diagnosticPaymentStatus,loadNewDiagnosticOrder,getPaidDetails,editPaidDetails,cancelEncounter,changeCashierHandoff,loadCorrectionHistory,payCashierHandoff,configured,client,status,loadServiceCatalog,manageService,listArchivedPharmacy,archivePharmacyProduct,checkActivePharmacyCart,getProfile,signIn,signOut,loadWorkspace,syncWorkspace,loadPatientDirectory,lookupPatientMrn,savePatientIdentity,createEncounterIdentity,loadPatientEmr,saveEmrEncounter,saveEmrHistory,savePaperConsultation,loadPhysicianClinical,listProfiles,listPhysicianDirectory,savePhysicianAssignment,createStaffUser,resetStaffPassword,updateStaffProfile,changeOwnPassword,updateOnlineOrderState,refreshPharmacyState,updateConsultQueue,updateConsultIntake,doctorReadyForPatient,markCashierQueuePaid,loadCashierQueue,loadAuthActivity,sendPatientResult,loadCommunications,loadMessageRecipients,markNotificationRead,markAllNotificationsRead,sendInternalMessage,sendDepartmentMessage,subscribeCommunications,unsubscribeCommunications};
 })();

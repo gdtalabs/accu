@@ -76,7 +76,7 @@ const seed = {
 
 const TITLES = {
   dashboard:'Dashboard', patients:'Patient Registry', consultations:'Consultations', laboratory:'Laboratory', radiology:'Radiology',
-  pharmacy:'Pharmacy', pos:'POS / Billing', reports:'Reports', interop:'Interoperability', settings:'Administration'
+  pharmacy:'Pharmacy', pos:'POS / Billing', reports:'Reports', interop:'Interoperability', settings:'Administration', operations:'Operations'
 };
 
 const ICONS = {dashboard:'⌂',patients:'👤',consultations:'🩺',laboratory:'🧪',radiology:'☢',pharmacy:'💊',pos:'▣',reports:'▤',interop:'⇄',settings:'⚙'};
@@ -84,21 +84,21 @@ const SHORT_LABELS = {dashboard:'Home',patients:'Patients',consultations:'Consul
 
 const ROLE_CONFIG = {
   'Administrator': {
-    views:['dashboard','patients','consultations','laboratory','radiology','pharmacy','pos','reports','interop','settings'],
+    views:['dashboard','patients','consultations','laboratory','radiology','pharmacy','pos','reports','interop','settings','operations'],
     actions:['addPatient','createConsult','completeConsult','queueStatus','createLab','labStatus','labResult','sendResultEmail','createRadiology','radiologyStatus','addMedicine','pharmacyReturn','diagnosticRefund','onlineOrderStatus','approveRxOrder','addLabSupply','useLabSupply','checkout','export','interopConfig','manageServices','managePractitioners'],
     bottom:['dashboard','patients','laboratory','radiology','pos'],
     context:'Full administrative access across clinic, laboratory, radiology, pharmacy, billing, reporting, interoperability and user management.',
     quick:{type:'view',target:'pos',label:'+ New Transaction'}
   },
   'Receptionist': {
-    views:['dashboard','patients','consultations','laboratory','radiology'],
+    views:['dashboard','patients','consultations','laboratory','radiology','operations'],
     actions:['addPatient','createConsult','queueStatus','createLab','createRadiology'],
     bottom:['dashboard','patients','consultations','laboratory','radiology'],
     context:'Front desk access for registration, consultation queueing, laboratory requests and radiology requests.',
     quick:{type:'action',target:'patient',label:'+ Add Patient'}
   },
   'Physician': {
-    views:['dashboard','patients','consultations','laboratory','radiology'],
+    views:['dashboard','patients','consultations','laboratory','radiology','operations'],
     actions:['completeConsult'],
     bottom:['dashboard','consultations','patients','laboratory','radiology'],
     context:'Clinical access for patient encounters and diagnostic requests, with read-only access to released laboratory and radiology results.',
@@ -126,21 +126,21 @@ const ROLE_CONFIG = {
     quick:{type:'view',target:'radiology',label:'Open Reporting Queue'}
   },
   'Pharmacist': {
-    views:['dashboard','pharmacy','pos'],
+    views:['dashboard','pharmacy','pos','operations'],
     actions:['addMedicine','pharmacyReturn','onlineOrderStatus','approveRxOrder','checkout'],
     bottom:['dashboard','pharmacy','pos'],
     context:'Pharmacy access for medicines, retail products, inventory, online orders, dispensing and controlled returns.',
     quick:{type:'view',target:'pos',label:'+ Pharmacy Sale'}
   },
   'Pharmacy Assistant': {
-    views:['dashboard','pharmacy','pos'],
+    views:['dashboard','pharmacy','pos','operations'],
     actions:['pharmacyReturn','onlineOrderStatus','checkout'],
     bottom:['dashboard','pharmacy','pos'],
     context:'Pharmacy support access for product lookup, POS, stock-handling workflows, returns and online-order preparation. Product master data and prescription approval remain restricted.',
     quick:{type:'view',target:'pos',label:'+ Pharmacy Sale'}
   },
   'Cashier': {
-    views:['dashboard','pos','reports'],
+    views:['dashboard','pos','reports','operations'],
     actions:['checkout','diagnosticRefund'],
     bottom:['dashboard','pos','reports'],
     context:'Cashier access for billing, payment collection and transaction review.',
@@ -464,10 +464,13 @@ function load(){
 function updateBackendBadge(text,kind=''){
   const el=document.getElementById('backendBadge'); if(!el)return; el.textContent=text; el.className='backend-badge'+(kind?' '+kind:'');
 }
+let ops27SyncQueue=Promise.resolve();
 async function syncBackend(action){
   if(!window.ACCUBackend?.configured || !window.ACCUBackend.status.user) return;
   updateBackendBadge('Syncing…');
-  try{await window.ACCUBackend.syncWorkspace(db,action,activeRole);updateBackendBadge('Supabase connected','live')}catch(e){console.error(e);updateBackendBadge('Sync error','error')}
+  const snapshot=structuredClone(db),uid=currentStaffUserId(),role=activeRole;
+  ops27SyncQueue=ops27SyncQueue.catch(()=>{}).then(async()=>{if(uid!==currentStaffUserId()||role!==activeRole)return;await window.ACCUBackend.syncWorkspace(snapshot,action,role);});
+  try{await ops27SyncQueue;updateBackendBadge('Supabase connected','live')}catch(e){console.error(e);updateBackendBadge('Sync error — refresh before continuing','error');alert('Some changes were not confirmed. Refresh before continuing: '+(e.message||'Sync failed'));}
 }
 function save(action){
   if(action) db.audit.unshift({ts:new Date().toISOString(),user:activeRole,action});
@@ -620,6 +623,8 @@ window.showView = function(id){
   document.querySelectorAll('.mobile-nav-btn').forEach(b=>b.classList.toggle('active',b.dataset.view===id));
   if(deferredStartupViews.delete(id)){const render=workspaceRenderers()[id];if(render)render();}
   else if(id==='pos') renderPOS();
+  else if(id==='dashboard') renderDashboard();
+  else if(id==='operations') window.renderOperations27?.();
   closeDrawer();
   window.scrollTo({top:0,behavior:'smooth'});
 };
@@ -673,6 +678,7 @@ function renderDashboard(){
       <div class="grid grid-2"><div class="card"><div class="section-head"><h2>Operational Alerts</h2></div>${inventoryAlerts(low,soon)}</div><div class="card"><div class="section-head"><h2>Today’s Workflow</h2></div>${workflowRows(consultToday.length,labsToday.length,radsToday.length,txToday.length)}</div></div>
       <div class="section-head"><h2>Patients per Doctor · Today</h2></div>${doctorCensusTable()}
       <div class="section-head"><h2>Recent Transactions</h2><button class="secondary" onclick="showView('pos')">Open POS</button></div>${transactionsTable(db.transactions.slice(0,8))}`;
+    if(activeView==='dashboard')window.ops27DashboardReminder?.();
     return;
   }
   if(activeRole==='Receptionist'){
@@ -680,6 +686,7 @@ function renderDashboard(){
     target.innerHTML=`<div class="grid grid-4 kpi-strip">${stat('Queue Today',consultToday.length,`${waiting} active`)}${stat('OB-GYNE',consultToday.filter(c=>c.specialty==='OB-GYNE').length,'Patients today')}${stat('Pediatrics',consultToday.filter(c=>c.specialty==='Pediatrics').length,'Patients today')}${stat('Internal Medicine',consultToday.filter(c=>c.specialty==='Internal Medicine').length,'Patients today')}</div>
       <div class="card"><div class="section-head"><h2>Front Desk</h2></div><div class="action-grid">${actionCard('Register Patient','Create patient record',`openPatientModal()`)}${actionCard('Consultation Queue','Assign specialty and doctor',`openConsultModal()`)}${actionCard('Diagnostics Only — Walk-in','Encode existing lab / radiology request; send to Cashier',`openWalkInPackage()`)}</div></div>
       <div class="section-head"><h2>Today’s Consultation Queues</h2></div>${doctorQueueTabs(consultToday,true,'dashboard-queues')}<div class="section-head"><h2>Patients per Doctor</h2></div>${doctorCensusTable()}`;
+    if(activeView==='dashboard')window.ops27DashboardReminder?.();
     return;
   }
   if(activeRole==='Physician'){
@@ -690,6 +697,7 @@ function renderDashboard(){
     const myPendingLabs=pendingLabs.filter(o=>myIds.has(o.patientId));
     const myPendingRads=pendingRads.filter(o=>myIds.has(o.patientId));
     target.innerHTML=`<div class="grid grid-4 kpi-strip">${stat('Assigned Today',physicianRows.length,'Your patients')}${stat('Waiting',queued.length,'Open encounters')}${stat('Pending Lab',myPendingLabs.length,'Your patients')}${stat('Pending Radiology',myPendingRads.length,'Your patients')}</div>${!practitioner?'<div class="notice red"><strong>Physician account not linked.</strong> Ask the Administrator to link this login under Physician Directory.</div>':''}<div class="section-head"><h2>My Patient Queue</h2></div>${consultationsTable(queued.length?queued:physicianRows.filter(c=>c.status!=='Cancelled'))}`;
+    if(activeView==='dashboard')window.ops27DashboardReminder?.();
     return;
   }
   if(activeRole==='Medical Technologist'){
@@ -1298,7 +1306,7 @@ window.openPharmacyArchiveModal=function(id,restore){
     if(!restore&&!reason){err.textContent='Enter a reason for deletion.';return;}
     pharmacyArchiveBusy=true;btn.disabled=true;
     try{const r=await window.ACCUBackend.archivePharmacyProduct(id,restore,reason);
-      db.inventory=db.inventory.filter(x=>x.id!==id);if(restore)db.inventory.push({...r.data,id});
+      db.inventory=await window.ACCUBackend.refreshOpsInventory();
       if(typeof accuBarcodeState!=='undefined'){accuBarcodeState.rows=accuBarcodeState.rows.filter(x=>x.id!==id);accuBarcodeState.selected.delete(id);accuBarcodeState.loaded=false;}
       closeModal();pharmacyActiveTab=restore?'inventory':'deleted';renderAll();updateRoleUI();if(!restore)await refreshPharmacyArchive();
     }catch(e){const el=document.getElementById('pharmacyArchiveModalError');if(el)el.textContent=e.message||'Operation failed.';else alert(e.message||'Refresh inventory to check the operation.');}finally{pharmacyArchiveBusy=false;if(btn.isConnected)btn.disabled=false;renderPharmacy();}
@@ -1339,7 +1347,12 @@ window.updateReturnPreview=function(){const txn=db.transactions.find(t=>t.id===v
 window.openPharmacyReturnModal=function(transactionId=''){
   if(!guard('pharmacyReturn'))return;const eligible=returnEligibleTransactions();if(!eligible.length)return alert('No pharmacy transaction currently has returnable items.');
   const chosen=eligible.find(t=>t.id===transactionId)||eligible[0];
-  modal('Process Pharmacy Return',`<div class="notice blue">Link every return to the original pharmacy transaction. Only restore stock when the returned product is verified as saleable under pharmacy policy. This internal return record does not replace any accounting or tax document required by the clinic's procedures.</div><div class="form-grid" style="margin-top:14px"><div class="field full"><label>Original pharmacy transaction</label><select id="retTxn" onchange="populateReturnItems()">${eligible.map(t=>`<option value="${t.id}" ${chosen.id===t.id?'selected':''}>${esc(t.officialInvoiceRef||t.id)} · ${esc(t.buyerName||patientName(t.patientId))} · ${money(t.total)}</option>`).join('')}</select></div><div class="field full"><label>Product</label><select id="retItem" onchange="updateReturnPreview()"></select><small id="retMax" class="muted"></small></div>${field('Quantity to return','retQty','number',1)}<div class="field"><label>Financial action</label><select id="retFinancial" onchange="updateReturnPreview()"><option>Refund</option><option>Store Credit</option><option>No Refund</option></select></div><div class="field"><label>Refund / credit amount</label><input id="retRefund" type="number" min="0" step="0.01" oninput="this.dataset.touched='1'"></div><div class="field"><label>Inventory disposition</label><select id="retDisposition"><option>Quarantine / Do Not Restock</option><option>Restock to Saleable Inventory</option><option>Dispose / Damaged</option></select></div><div class="field full"><label>Return reason</label><input id="retReason" placeholder="e.g. wrong item dispensed, approved unopened return"></div><div class="field full"><label>Notes</label><textarea id="retNotes" placeholder="Condition, authorization, replacement details, etc."></textarea></div></div>`,()=>{const txn=db.transactions.find(t=>t.id===v('retTxn'));const idx=Number(v('retItem')||0);const line=txn?.items?.[idx];if(!txn||!line)return alert('Select an invoice item.');const refId=line.refId||line.ref;const max=Math.max(0,Number(line.qty||0)-returnedQtyFor(txn.id,refId));const qty=Math.max(1,Number(v('retQty')||1));if(qty>max)return alert(`Only ${max} unit(s) remain returnable for this line.`);if(!v('retReason'))return alert('Return reason is required.');const financialAction=v('retFinancial');const refundAmount=financialAction==='No Refund'?0:Math.max(0,Number(v('retRefund')||0));const factor=Number(txn.subtotal||0)>0?Number(txn.total||0)/Number(txn.subtotal||1):1;const maxFinancial=+(Number(line.price||0)*qty*factor).toFixed(2);if(refundAmount>maxFinancial+0.01)return alert(`Financial adjustment cannot exceed ${money(maxFinancial)} for the returned quantity.`);const disposition=v('retDisposition');const restock=disposition==='Restock to Saleable Inventory';if(restock){const med=db.inventory.find(i=>i.id===refId);if(!med)return alert('Original pharmacy product was not found. Do not restock until the inventory record is reconciled.');med.qty+=qty;}const r={id:nextId('RET',db.pharmacyReturns),uuid:newUuid(),transactionId:txn.id,invoiceNo:txn.officialInvoiceRef||'',refId,itemName:line.name,qty,unitPrice:Number(line.price||0),reason:v('retReason'),notes:v('retNotes'),financialAction,refundAmount,disposition,restock,operator:window.ACCUBackend?.status?.profile?.full_name||activeRole,createdAt:new Date().toISOString()};db.pharmacyReturns.unshift(r);const totalSold=(txn.items||[]).reduce((a,i)=>a+Number(i.qty||0),0);const totalReturned=(txn.items||[]).reduce((a,i)=>a+returnedQtyFor(txn.id,i.refId||i.ref),0);txn.returnStatus=totalReturned>=totalSold?'Returned':'Partially Returned';save(`Processed pharmacy return ${r.id} for ${txn.officialInvoiceRef||txn.id}`);closeModal();pharmacyActiveTab='returns';showView('pharmacy')},'Record Return');
+  modal('Process Pharmacy Return',`<div class="notice blue">Link every return to the original pharmacy transaction. Only restore stock when the returned product is verified as saleable under pharmacy policy. This internal return record does not replace any accounting or tax document required by the clinic's procedures.</div><div class="form-grid" style="margin-top:14px"><div class="field full"><label>Original pharmacy transaction</label><select id="retTxn" onchange="populateReturnItems()">${eligible.map(t=>`<option value="${t.id}" ${chosen.id===t.id?'selected':''}>${esc(t.officialInvoiceRef||t.id)} · ${esc(t.buyerName||patientName(t.patientId))} · ${money(t.total)}</option>`).join('')}</select></div><div class="field full"><label>Product</label><select id="retItem" onchange="updateReturnPreview()"></select><small id="retMax" class="muted"></small></div>${field('Quantity to return','retQty','number',1)}<div class="field"><label>Financial action</label><select id="retFinancial" onchange="updateReturnPreview()"><option>Refund</option><option>Store Credit</option><option>No Refund</option></select></div><div class="field"><label>Refund / credit amount</label><input id="retRefund" type="number" min="0" step="0.01" oninput="this.dataset.touched='1'"></div><div class="field"><label>Refund payment method (if refund)</label><select id="retRefundMethod"><option>Cash</option><option>GCash / Maya Reversal</option><option>Bank Transfer</option><option>Original Payment Method</option><option>Other</option></select></div><div class="field"><label>Inventory disposition</label><select id="retDisposition"><option>Quarantine / Do Not Restock</option><option>Restock to Saleable Inventory</option><option>Dispose / Damaged</option></select></div><div class="field full"><label>Return reason</label><input id="retReason" placeholder="e.g. wrong item dispensed, approved unopened return"></div><div class="field full"><label>Notes</label><textarea id="retNotes" placeholder="Condition, authorization, replacement details, etc."></textarea></div></div>`,async()=>{const txn=db.transactions.find(t=>t.id===v('retTxn'));const idx=Number(v('retItem')||0);const line=txn?.items?.[idx];if(!txn||!line)return alert('Select an invoice item.');const refId=line.refId||line.ref;const max=Math.max(0,Number(line.qty||0)-returnedQtyFor(txn.id,refId));const qty=Math.max(1,Number(v('retQty')||1));if(qty>max)return alert(`Only ${max} unit(s) remain returnable for this line.`);if(!v('retReason'))return alert('Return reason is required.');const financialAction=v('retFinancial');const refundAmount=financialAction==='No Refund'?0:Math.max(0,Number(v('retRefund')||0));const factor=Number(txn.subtotal||0)>0?Number(txn.total||0)/Number(txn.subtotal||1):1;const maxFinancial=+(Number(line.price||0)*qty*factor).toFixed(2);if(refundAmount>maxFinancial+0.01)return alert(`Financial adjustment cannot exceed ${money(maxFinancial)} for the returned quantity.`);const disposition=v('retDisposition');const restock=disposition==='Restock to Saleable Inventory';if(restock){const med=db.inventory.find(i=>i.id===refId);if(!med)return alert('Original pharmacy product was not found. Do not restock until the inventory record is reconciled.');if(!window.ACCUBackend?.configured)med.qty+=qty;}const r={id:'RET-'+newUuid(),uuid:newUuid(),transactionId:txn.id,invoiceNo:txn.officialInvoiceRef||'',refId,itemName:line.name,qty,unitPrice:Number(line.price||0),reason:v('retReason'),notes:v('retNotes'),financialAction,refundAmount,refundMethod:financialAction==='Refund'?v('retRefundMethod'):'',disposition,restock,operator:window.ACCUBackend?.status?.profile?.full_name||activeRole,createdAt:new Date().toISOString()};if(window.ACCUBackend?.configured){
+      const btn=document.getElementById('modalSave');if(btn?.disabled)return;if(btn)btn.disabled=true;
+      try{await ops27SyncQueue;const {data,error}=await window.ACCUBackend.client.rpc('accu27_pharmacy_return',{t:r});if(error)throw error;Object.assign(r,data);db.inventory=await window.ACCUBackend.refreshOpsInventory();}
+      catch(e){alert('Return not confirmed. Verify return '+r.id+' in history and refresh before retrying: '+(e.message||''));if(btn)btn.disabled=false;return;}
+    }
+    db.pharmacyReturns.unshift(r);const totalSold=(txn.items||[]).reduce((a,i)=>a+Number(i.qty||0),0);const totalReturned=(txn.items||[]).reduce((a,i)=>a+returnedQtyFor(txn.id,i.refId||i.ref),0);txn.returnStatus=totalReturned>=totalSold?'Returned':'Partially Returned';save(`Processed pharmacy return ${r.id} for ${txn.officialInvoiceRef||txn.id}`);closeModal();pharmacyActiveTab='returns';showView('pharmacy')},'Record Return');
   setTimeout(populateReturnItems,0);
 };
 
@@ -1501,6 +1514,7 @@ window.checkout=async function(){
   }
   const serviceLines=cart.filter(x=>x.catalogSelection);
   if(serviceLines.length&&window.ACCUBackend?.configured){pharmacyCheckoutChecking=true;const signature=JSON.stringify(cart);try{await reloadServiceCatalog();for(const line of serviceLines){const svc=activeServices().find(x=>x.id===line.refId);if(!svc||svc.name!==line.name||Number(svc.price)!==Number(line.price)||svc.type!==line.kind||(svc.taxClass||'Unclassified')!==line.taxClass)throw new Error('Service changed or is no longer available: '+line.name+'. Remove it and select it again.');}if(signature!==JSON.stringify(cart))return alert('Cart changed. Please check out again.');}catch(e){return alert(e.message||'Unable to verify services.');}finally{pharmacyCheckoutChecking=false;}}
+  if(window.ACCUBackend?.configured){pharmacyCheckoutChecking=true;try{await ops27SyncQueue;}catch(e){return alert('Previous save was not confirmed. Refresh the system before checkout.');}finally{pharmacyCheckoutChecking=false;}}
   captureSaleDraft();
   if(!saleDraft.sourceEncounterId&&saleDraft.patientId&&(db.cashierQueue||[]).some(q=>q.status==='Pending'&&String(q.patientId)===String(saleDraft.patientId)&&(q.labItems||[]).some(x=>x.packageId&&cart.some(line=>line.refId===x.id))))return alert('A pending diagnostic package already includes a selected service. Use Load Charges for that package.');
   for(const line of cart.filter(x=>x.kind==='Pharmacy')){const inv=db.inventory.find(i=>i.id===line.refId);if(!inv||inv.qty<line.qty)return alert(`Insufficient stock for ${line.name}.`)}
@@ -1513,11 +1527,21 @@ window.checkout=async function(){
   if(isCash&&tendered<sale.total)return alert(`Amount tendered is ${money(tendered)}. Please enter at least ${money(sale.total)}.`);
   const change=isCash?Math.max(0,tendered-sale.total):0;
   const items=structuredClone(cart).map(x=>({...x,taxClass:x.taxClass||sourceTaxClass(x)}));
-  for(const line of items.filter(x=>x.kind==='Pharmacy'))db.inventory.find(i=>i.id===line.refId).qty-=line.qty;
+  if(!window.ACCUBackend?.configured)for(const line of items.filter(x=>x.kind==='Pharmacy'))db.inventory.find(i=>i.id===line.refId).qty-=line.qty;
   const id='TXN-'+newUuid();
-  const sourceEncounterId=saleDraft.sourceEncounterId||'';const txn={id,uuid:newUuid(),entity,date:today(),time:new Date().toLocaleTimeString('en-PH',{hour:'2-digit',minute:'2-digit'}),patientId:saleDraft.patientId||null,buyerName:saleDraft.buyerName||patientName(saleDraft.patientId),discountType:saleDraft.discountType||'None',discountId:saleDraft.discountId||'',discountPercent:Number(saleDraft.discountPercent||0),subtotal:sale.subtotal,discountAmount:sale.discountAmount,payment:saleDraft.payment,total:sale.total,tendered,change,operator:currentStaffName(),operatorRole:activeRole,operatorUserId:currentStaffUserId(),items,officialInvoiceRef:String(saleDraft.officialInvoiceRef||'').trim(),documentType:'INTERNAL_TRANSACTION_RECORD',sourceEncounterId};
+  const sourceEncounterId=saleDraft.sourceEncounterId||'';const txn={id,uuid:newUuid(),entity,date:new Intl.DateTimeFormat('en-CA',{timeZone:'Asia/Manila',year:'numeric',month:'2-digit',day:'2-digit'}).format(new Date()),time:new Date().toLocaleTimeString('en-PH',{timeZone:'Asia/Manila',hour:'2-digit',minute:'2-digit'}),patientId:saleDraft.patientId||null,buyerName:saleDraft.buyerName||patientName(saleDraft.patientId),discountType:saleDraft.discountType||'None',discountId:saleDraft.discountId||'',discountPercent:Number(saleDraft.discountPercent||0),subtotal:sale.subtotal,discountAmount:sale.discountAmount,payment:saleDraft.payment,total:sale.total,tendered,change,operator:currentStaffName(),operatorRole:activeRole,operatorUserId:currentStaffUserId(),items,officialInvoiceRef:String(saleDraft.officialInvoiceRef||'').trim(),documentType:'INTERNAL_TRANSACTION_RECORD',sourceEncounterId};
   if(sourceEncounterId&&window.ACCUBackend?.configured){
     pharmacyCheckoutChecking=true;try{Object.assign(txn,await window.ACCUBackend.payCashierHandoff(txn,saleDraft.handoffVersion));}catch(e){return alert(e.message||'Payment not saved. Refresh pending charges and try again.');}finally{pharmacyCheckoutChecking=false;}
+  }
+  if(!sourceEncounterId&&window.ACCUBackend?.configured){
+    pharmacyCheckoutChecking=true;
+    try{Object.assign(txn,await window.ACCUBackend.persistManualSale(txn));}
+    catch(e){return alert('Payment was not confirmed. Before retrying, verify the transaction reference '+txn.id+' in Reports and refresh. '+(e.message||''));}
+    finally{pharmacyCheckoutChecking=false;}
+    if(entity==='pharmacy'){
+      try{db.inventory=await window.ACCUBackend.refreshOpsInventory();}
+      catch(e){alert('Sale committed: '+txn.id+'. Inventory refresh failed. Reload the page before another sale.');location.reload();return;}
+    }
   }
   db.transactions.unshift(txn);
   cart=[];
@@ -1560,7 +1584,7 @@ window.openDiagnosticRefundModal=function(transactionId=''){
   modal('Lab / Radiology Refund',`<div class="notice blue"><strong>Financial adjustment only.</strong> The original transaction and clinical order remain in the audit trail. If a pending test/procedure is cancelled, update its clinical status separately.</div><div class="form-grid" style="margin-top:14px"><div class="field full"><label>Original transaction</label><select id="diagRefTxn" onchange="populateDiagnosticRefundItems()">${transactionOptions}</select></div><div class="field full"><label>Lab / X-ray service</label><select id="diagRefItem" onchange="updateDiagnosticRefundPreview()"></select><small id="diagRefMax" class="muted"></small></div><div class="field"><label>Refund amount</label><input id="diagRefAmount" type="number" min="0" step="0.01"></div><div class="field"><label>Refund method</label><select id="diagRefMethod"><option>Cash</option><option>GCash / Maya Reversal</option><option>Bank Transfer</option><option>Original Payment Method</option><option>Other</option></select></div><div class="field full"><label>Reason</label><input id="diagRefReason" placeholder="e.g. test cancelled, duplicate charge, procedure not performed"></div><div class="field full"><label>Notes (optional)</label><textarea id="diagRefNotes"></textarea></div></div>`,()=>{
     const txn=db.transactions.find(t=>t.id===v('diagRefTxn'));const idx=Number(v('diagRefItem'));const line=txn?.items?.[idx];if(!txn||!line||!isDiagnosticLine(line))return alert('Select a Laboratory or Radiology/X-ray service.');
     const factor=Number(txn.subtotal||0)>0?Number(txn.total||0)/Number(txn.subtotal||1):1;const linePaid=Number(line.price||0)*Number(line.qty||1)*factor;const refunded=diagnosticLineRefundedAmount(txn.id,idx);const max=Math.max(0,+(linePaid-refunded).toFixed(2));const amount=Math.max(0,Number(v('diagRefAmount')||0));if(!amount)return alert('Enter the refund amount.');if(amount>max+0.01)return alert(`Maximum refundable amount for this service is ${money(max)}.`);if(!v('diagRefReason'))return alert('Refund reason is required.');
-    const dept=diagnosticDepartment(line);const r={id:nextId('DRF',db.diagnosticRefunds||[]),uuid:newUuid(),transactionId:txn.id,patientId:txn.patientId||'',patientName:txn.buyerName||patientName(txn.patientId),lineIndex:idx,refId:line.refId||line.ref||'',itemName:line.name,kind:line.kind||dept,department:dept,originalLineAmount:+linePaid.toFixed(2),refundAmount:+amount.toFixed(2),refundMethod:v('diagRefMethod'),reason:v('diagRefReason'),notes:v('diagRefNotes'),operator:currentStaffName(),operatorRole:activeRole,operatorUserId:currentStaffUserId(),createdAt:new Date().toISOString()};
+    const dept=diagnosticDepartment(line);const r={id:'DRF-'+newUuid(),uuid:newUuid(),transactionId:txn.id,patientId:txn.patientId||'',patientName:txn.buyerName||patientName(txn.patientId),lineIndex:idx,refId:line.refId||line.ref||'',itemName:line.name,kind:line.kind||dept,department:dept,originalLineAmount:+linePaid.toFixed(2),refundAmount:+amount.toFixed(2),refundMethod:v('diagRefMethod'),reason:v('diagRefReason'),notes:v('diagRefNotes'),operator:currentStaffName(),operatorRole:activeRole,operatorUserId:currentStaffUserId(),createdAt:new Date().toISOString()};
     db.diagnosticRefunds ||= [];db.diagnosticRefunds.unshift(r);const totalDiagnostic=(txn.items||[]).map((x,i)=>isDiagnosticLine(x)?Number(x.price||0)*Number(x.qty||1)*factor:0).reduce((a,b)=>a+b,0);const totalRefunded=diagnosticRefundsForTransaction(txn.id).reduce((a,x)=>a+Number(x.refundAmount||0),0);txn.diagnosticRefundStatus=totalRefunded>=totalDiagnostic-0.01?'Refunded':'Partially Refunded';save(`Recorded ${dept} refund ${r.id} for ${txn.id}`);closeModal();showView('reports');
   },'Record Refund');
   setTimeout(()=>populateDiagnosticRefundItems(),0);
@@ -1802,7 +1826,7 @@ function modal(title,body,onSave,saveText='Save',extra=''){
 }
 window.closeModal=()=>document.getElementById('modalRoot').innerHTML='';
 
-function workspaceRenderers(){return {dashboard:renderDashboard,patients:renderPatients,consultations:renderConsultations,laboratory:renderLab,radiology:renderRadiology,pharmacy:renderPharmacy,pos:renderPOS,reports:renderReports,interop:renderInterop,settings:renderSettings};}
+function workspaceRenderers(){return {dashboard:renderDashboard,patients:renderPatients,consultations:renderConsultations,laboratory:renderLab,radiology:renderRadiology,pharmacy:renderPharmacy,pos:renderPOS,reports:renderReports,interop:renderInterop,settings:renderSettings,operations:()=>{if(activeView==='operations')window.renderOperations27?.();}};}
 function renderAll({initial=false}={}){
   Object.entries(workspaceRenderers()).forEach(([view,render])=>{
     const el=document.getElementById(view);
@@ -1893,6 +1917,7 @@ async function hydrateFromBackend(verifiedProfile){
       if(hasRemote||activeRole!=='Administrator'){db={...structuredClone(seed),...remote,clinic:{...structuredClone(seed.clinic),...(remote.clinic||{})},pharmacyEntity:{...structuredClone(seed.pharmacyEntity),...(remote.pharmacyEntity||{})},meta:{...structuredClone(seed.meta),...(remote.meta||{})},audit:db.audit||[]};ensureInteropModel(db);}
       else if(activeRole==='Administrator'){db={...structuredClone(seed),...remote,patients:[],consultations:[],audit:[]};ensureInteropModel(db);}
     }
+    b.acceptInventoryView?.(db.inventory);
     const rs=document.getElementById('roleSelect');if(rs){rs.value=activeRole;rs.disabled=true;}
     const reset=document.getElementById('resetLocalData');if(reset)reset.style.display='none';
     if(!document.getElementById('myPasswordBtn')){const btn=document.createElement('button');btn.id='myPasswordBtn';btn.className='ghost';btn.textContent='Change my password';btn.onclick=openMyPasswordModal;document.querySelector('.sidebar-footer').appendChild(btn)}
@@ -1941,8 +1966,8 @@ function accuBarcodeReserved(v){return /^ACCU[0-9]{8}$/i.test(v);}
 function accuBarcodeValid(v){return /^[!-~]{1,48}$/.test(v)&&!accuBarcodePlaceholder(v);}
 function accuBarcodeCounts(rows){const counts=new Map();for(const p of rows){const c=accuBarcodeValue(p);if(c)counts.set(c,(counts.get(c)||0)+1);}return counts;}
 function accuBarcodeRows(){const s=accuBarcodeState,q=s.search.toLowerCase(),counts=accuBarcodeCounts(s.rows);return s.rows.filter(p=>{const c=accuBarcodeValue(p);return (s.filter==='all'||s.filter==='missing'&&!c||s.filter==='assigned'&&!!c||s.filter==='placeholder'&&accuBarcodePlaceholder(accuBarcodeRaw(p))||s.filter==='internal'&&accuBarcodeInternal(c)||s.filter==='existing'&&!!c&&!accuBarcodeInternal(c)||s.filter==='duplicates'&&(counts.get(c)||0)>1)&&(!q||[pharmacyProductName(p),p.brand,p.form,p.batch,p.sku,c,accuBarcodeRaw(p)].join(' ').toLowerCase().includes(q));}).sort(productSort);}
-async function accuBarcodeRefresh(){if(!accuBarcodeRole())return;const s=accuBarcodeState;s.busy=true;s.error='';renderPharmacy();try{const all=[];for(let start=0;;start+=250){const {data,error}=await window.ACCUBackend.client.from('medicines').select('local_id,data').is('archived_at',null).order('local_id').range(start,start+249);if(error)throw error;for(const row of data||[])all.push({...row.data,id:row.local_id});if((data||[]).length<250)break;}s.rows=all;s.loaded=true;s.selected=new Set([...s.selected].filter(id=>all.some(p=>p.id===id)));for(const p of db.inventory){const fresh=all.find(x=>x.id===p.id);if(fresh)p.barcode=fresh.barcode||'';}}catch(e){s.error=e.message||'Inventory refresh failed';s.loaded=false;}finally{s.busy=false;if(pharmacyActiveTab==='barcodes')renderPharmacy();}}
-async function accuBarcodeWrite(items,mode){if(!accuBarcodeRole())throw new Error('Pharmacist or Administrator access required');const {data,error}=await window.ACCUBackend.client.rpc('accu_manage_pharmacy_barcodes',{p_items:items,p_mode:mode});if(error)throw error;for(const r of data||[]){for(const list of [db.inventory,accuBarcodeState.rows]){const p=list.find(x=>x.id===r.id);if(p)p.barcode=r.barcode;}}return data||[];}
+async function accuBarcodeRefresh(){if(!accuBarcodeRole())return;const s=accuBarcodeState;s.busy=true;s.error='';renderPharmacy();try{const all=[];for(let start=0;;start+=250){const {data,error}=await window.ACCUBackend.client.from('medicines').select('local_id,data').is('archived_at',null).order('local_id').range(start,start+249);if(error)throw error;for(const row of data||[])all.push({...row.data,id:row.local_id});if((data||[]).length<250)break;}s.rows=all;s.loaded=true;s.selected=new Set([...s.selected].filter(id=>all.some(p=>p.id===id)));for(const p of db.inventory){const fresh=all.find(x=>x.id===p.id);if(fresh)p.barcode=fresh.barcode||'';}db.inventory=await window.ACCUBackend.refreshOpsInventory();}catch(e){s.error=e.message||'Inventory refresh failed';s.loaded=false;}finally{s.busy=false;if(pharmacyActiveTab==='barcodes')renderPharmacy();}}
+async function accuBarcodeWrite(items,mode){if(!accuBarcodeRole())throw new Error('Pharmacist or Administrator access required');const {data,error}=await window.ACCUBackend.client.rpc('accu_manage_pharmacy_barcodes',{p_items:items,p_mode:mode});if(error)throw error;for(const r of data||[]){for(const list of [db.inventory,accuBarcodeState.rows]){const p=list.find(x=>x.id===r.id);if(p)p.barcode=r.barcode;}}db.inventory=await window.ACCUBackend.refreshOpsInventory();return data||[];}
 async function accuBarcodeGenerate(ids){const s=accuBarcodeState;if(s.busy||!accuBarcodeRole()||!s.loaded)return;const rows=s.rows.filter(p=>ids.includes(p.id)&&!accuBarcodeValue(p));if(!rows.length)return alert('No selected records are missing a barcode.');if(rows.length>500)return alert('Select up to 500 records at a time.');if(!confirm(`Generate internal barcodes for ${rows.length} selected stock records? Existing codes will not change.`))return;s.busy=true;s.error='';renderPharmacy();try{await accuBarcodeWrite(rows.map(p=>({id:p.id,expected:String(p.barcode??'')})),'generate');s.filter='all';s.search='';s.selected=new Set(rows.map(p=>p.id));}catch(e){s.error=e.message||'Barcode generation failed';}finally{s.busy=false;if(pharmacyActiveTab==='barcodes')renderPharmacy();}}
 function accuBarcodeAssign(p){if(!accuBarcodeRole())return;modal('Assign barcode',`<p><strong>${esc(pharmacyProductName(p))}</strong> · Batch ${esc(p.batch||'—')}</p>${field('Scan or enter barcode','accuAssignCode','text',accuBarcodeValue(p))}<p class="muted">Use the code on the actual selling unit. Replacing a code invalidates old printed labels.</p><p id="accuBarcodeAssignError" role="alert"></p>`,async()=>{const code=v('accuAssignCode'),err=document.getElementById('accuBarcodeAssignError'),btn=document.getElementById('modalSave');if(!accuBarcodeValid(code)){err.textContent='Enter a valid code (1–48 printable ASCII characters, no spaces).';return;}if(code===accuBarcodeValue(p)){closeModal();return;}if(accuBarcodeReserved(code)){err.textContent='ACCU internal codes are reserved for automatic generation.';return;}if(accuBarcodeValue(p)&&!confirm('Replace this barcode? Old labels will no longer work.'))return;btn.disabled=true;try{await accuBarcodeWrite([{id:p.id,expected:String(p.barcode??''),barcode:code}],'assign');closeModal();renderPharmacy();}catch(e){err.textContent=e.message||'Unable to save barcode';}finally{btn.disabled=false;}},'Save Barcode');const input=document.getElementById('accuAssignCode');input.focus();input.addEventListener('keydown',e=>{if(e.key==='Enter'){e.preventDefault();document.getElementById('modalSave')?.click();}});}
 // Standard Code 128, code set B. Patterns are alternating bar/space module widths.
