@@ -1,16 +1,43 @@
-# ACCU v23 — Clinical forms and physician prescriptions
-This is cumulative from v22 (packages, OPD/OB-GYNE, pharmacy filters, physician diagnostic requests, and logo-first startup). No inventory, existing payments, prices, patient records or staff accounts are cleared by this migration.
+# ACCU v24 — Walk-in Diagnostics + Radiology report verification
+Cumulative frontend from corrected v23.3 (Doña Brigida, Tolosa, Leyte, clinical print forms and Rx). No inventory, patient records, services, payments or staff accounts are cleared by migration 23.
 
-## 1. Supabase (before committing frontend files)
-Back up securely and test in staging. Run each whole SQL file in a **separate, blank** SQL Editor query; never paste inside another function.
-1. Run `supabase/00_check_prerequisites.sql` (read-only). The listed migrations 10–21 must show OK; 22 may say MISSING. An OK check indicates presence, not proof of successful real-life behavior.
-2. If 21 alone is missing, run the included `supabase/21_diagnostic_packages.sql` AFTER prerequisites 10–20 are installed. If an earlier prerequisite is missing, stop and install only the appropriate missing prerequisite from the corrected v20 patch; do not reapply 19 after 21. If 21 is already OK, skip it.
-3. Run `supabase/22_clinical_prescriptions.sql` in its entirety. This creates a protected prescription history table and physician-only save/void functions. No historical rows are rewritten.
-4. Rerun the checker. Both 21 and 22 must show OK. If any SQL error appears, stop and send the exact error. Do not remove the prerequisite or security checks.
+## 1. Install SQL first (Supabase)
+**Back up securely and test in a staging copy.** Close all staff tabs/PWAs before migration and reopen only after the v24 deployment. Old clients cannot safely write Lab/Radiology orders afterward because the new migration disables direct diagnostic writes and the old walk-in/package RPC.
+1. SQL Editor → **new blank query**. Run the entire `supabase/00_check_prerequisites.sql` (read-only). 10–22 must be OK, and 23 may be MISSING.
+2. If 21 or 22 are missing, follow the v23 install guide in order: first `21_diagnostic_packages.sql` (only if 21 is missing), then `22_clinical_prescriptions.sql` (only if 22 is missing). For missing 10–20, stop and apply the specific prerequisite from the earlier corrected patches; do not rerun older migrations on an upgraded installation.
+3. In a **separate NEW blank query**, paste ALL of `supabase/23_walkin_diagnostics_radiology_review.sql` from its first comment through the final SELECT. Run once. If error, stop and send the complete error. Do not paste inside a previous SQL function or run part of the file.
+4. Rerun the checker: 23 must show OK. Never remove permission checks to get past a migration error. Presence checks do not prove live behavior.
 
 ## 2. GitHub / Vercel
-In ONE commit replace `index.html`, `app.js`, `backend.js`, `service-worker.js`, `splash-loader.js`, `splash-loader.css`. Keep all existing assets and custom config: style.css, config.js, accu-logo.jpeg, icons, sounds, barcode/thermal receipt scripts, store files, manifest, etc. Merge custom changes rather than losing them. Deployment will update static cache to v23; sign out/close/reopen each installed PWA/tab and verify the latest version before using real records.
-Do not overwrite previous SQL files merely to install 22 and do not deploy v23 before SQL prerequisites are ready.
+If updated to v23.3 already, replace `app.js`, `backend.js`, `index.html`, and `service-worker.js` in one commit. If coming from an older version, follow v23 install steps and replace all six included frontend files (also splash-loader.js and splash-loader.css). Keep custom config, CSS, ACCU logo, icons, sounds, barcode/receipt scripts, store pages and other assets. Do not redeploy old V23 code after applying 23. Ensure all devices receive cache v24.0 (sign out, close/reopen; hard refresh if needed). Do not run go-live reset as part of installation.
+
+## New: Diagnostics Only — Walk-in
+Receptionist dashboard → Register patient (if not existing) or search existing MRN → **Diagnostics Only — Walk-in**.
+- Enter original request date and requesting clinician, paper reference (if none, assign unique clinic reference and write it on the original), optional indication copied from the request.
+- Select one or more individual lab/radiology services, or configured combos; can mix departments. Search and tick the A–Z active catalog. Confirm authorized original has not already been encoded.
+- Send Request to Cashier. One synthetic linked BILLING reference (PKG- retained internally for compatibility), no fake consultation or PF. Cashier opens Pending Consultation & Diagnostic Charges and uses Load Charges; never add the same tests as a manual POS sale.
+- New orders automatically create departmental notifications. MedTech and RadTech can check payment, and the existing payment-received alerts fire for linked orders. Server prevents lab progress/results and imaging (except scheduling) on linked unpaid requests. For older unlinked paper requests, staff must confirm payment manually; system does not invent a historical payment.
+- Reception, Cashier and Admin can mix departments; MedTech only Lab; RadTech only Radiology. Same reference per patient and overlapping pending tests are blocked. No duplicate detection for every already-paid historic order: check original and existing charges.
+- Previous linked package requests and physician electronic requests use the existing payment RPC and records. Refund/cancellation behavior is unchanged: do not cancel/edit only the linked bill or order; coordinate authorized corrections with Admin. No post-payment clinical cancellation management in this patch.
+
+## New: Radiology transcript and verification
+- Admin provisions **Radiologic Technologist** for the technologist and **Radiologist** only for a credentialed, authorized interpreting physician. A regular Physician account remains scoped to assigned patients and cannot verify in this workflow. Enter the reviewer’s PRC license number at verification; the clinic is responsible for checking credentials. No automatic credential validation, e-signature, PACS or image upload is included.
+- RadTech opens Radiology, checks payment, marks Performed/For Reading, opens **Encode transcript**. Enter technical notes and source interpreting physician; transcribe findings/impression supplied by that physician. Confirm transcription, not independent interpretation. Submit for Verification.
+- Pending draft contents stay in protected tables, not ordinary order rows or patient printouts. Radiology worklist receives notification. Reviewer views actual images using the clinic's approved imaging viewer, opens **Review report**, checks/corrects text and can Return for Correction with reason; RadTech sees reason and can resubmit.
+- Radiologist may also enter their own report directly after imaging is performed. Verify & Finalize requires impression, declared PRC license and explicit personal review confirmation. It records the signed-in reviewer name/user ID and timestamp and locks final report from editing (including Administrator). Earlier existing final reports are left unchanged; use the clinic’s authorized amendment procedure if corrections are necessary.
+- Final results appear in existing Patient Records for assigned physicians, and authorized Physician/Admin/Radiologist can **View Report** or **Print Report** with ACCU letterhead. Walk-in patients are not assigned a fake encounter; external referring doctors do not gain access to ACCU automatically. Provide the verified report according to clinic policy. Print or save PDF; authentic manual signature/approved signing process may still be required.
+- Report review actions and versions are captured in the private review history table and actor/revision audit logs with timestamp. Review History shows revision/action/user/date, draft contents are not printable by the app. Review alerts contain no report text or patient names. 
+- Per-order revision checks prevent stale writes; if prompt says order changed, use Refresh orders and reopen. Lab order status/result save is also changed to a protected per-order RPC; old direct/bulk writes are disabled.
+
+## New: Test before live deployment
+Run all checks with test patients in a staging copy:
+1. Reception single CBC-style test (use actual configured test); one charge, no consultation/PF; verify lab-only notification. Mixed lab+radiology+combo (no duplicate components): one total, both worklists. Confirm double click or repeated paper ref rejected and unpaid diagnostic progression blocked.
+2. Cashier loads original linked charge, payment appears once, both departments see payment status; confirm prior physician electronic request and previous combos still payable.
+3. MedTech updates collected/processing, saves result, releases, confirms assigned doctor sees only released report. 
+4. RadTech marks performed after payment, enters physician-supplied transcript; confirm receptionist and regular physician cannot view draft (including direct API), no impression in printable record. Verify report only through Radiologist role. Confirm Admin/RadTech cannot call finalization RPC or directly update/delete the diagnostic table.
+5. Return a report with reason, edit/resubmit, then reviewer verifies after checking images. Test a stale draft/open tab, final locked, review history, printed correct patient/study, reviewer name and license, notification and assigned doctor patient record. Verify unrelated physician cannot see patient. Test external/walk-in privacy and historical final results.
+6. Check stock, staff, active catalog, clinical print checklists, Rx, booking and PHI handling. Local JS syntax and VM tests passed; live database execution, RLS, actual device notifications, printer, and full UI were NOT tested. Verify before real patients.
+7. Updated optional go-live reset includes both private radiology review tables. Never run on actual data; archive/preview and reconciliation instructions remain below.
 
 ## 3. Clinic letterhead
 Defaults: (0945) 168 5131 and labdiagnosticcenteraccu@gmail.com.
@@ -30,7 +57,7 @@ Select A4 or short bond / Letter (8.5 x 11 in). Click Open Print Preview, then P
 For external services mark Outside facility and write the destination and other tests. Printing this blank form does not notify Cashier or create charges. For paper ACCU requests, staff encode the authorized request once via the existing paper-request workflow. The online electronic internal request is already sent to Cashier and departments; do not duplicate it.
 Standalone 7-page PDF sets are print-only generic templates (A4 and short bond). Because live catalog/settings are not accessible when generating them, the PDF clinic address uses the supplied Doña Brigida, Tolosa, Leyte, and blank diagnostic checklist lines are provided. Print from the app for the actual saved address and current pre-listed tests.
 
-## 5. Physician-entered Rx (separate from POS)
+## Physician-entered Rx (separate from POS)
 Open Consultations > Rx for an assigned encounter or Patient Record > Prescriptions > + New Prescription.
 - Ensure the assigned physician is linked to their own staff account and has a recorded PRC license number in Admin > Physician Directory.
 - Select an assigned, non-cancelled encounter. Patient identity comes from that encounter. Enter generic name, optional brand, strength, dosage form, dose, route, frequency, duration, and quantity for each medicine; add additional instructions. No automatic medicines, dosing, interaction screening or dispensing.
@@ -43,10 +70,10 @@ Open Consultations > Rx for an assigned encounter or Patient Record > Prescripti
 - Test blank forms on both A4/Letter with the live long service list, categories, logo, contact, actual printer preview. Test electronic internal/external requests; ensure no duplicate charges and full list visible.
 - With dummy users/patients, create a prescription with complete fields; ensure default dose is blank, validation blocks empty fields, proper patient/MRN/license/date and reference appear, no inventory/payment changes. Verify reprint uses the same saved record. Void with a reason, confirm history persists and printing blocked. Try another physician's encounter and a nonclinical user: server must deny changes and private reads. Verify Admin read-only and no automatic signature.
 - Check login splash, prior package flows, previous privacy rules, patient records, pharmacy filters, cashiers and released lab/radiology prints.
-- Local checks: JS syntax; VM regression tests for v20-v22 pharmacy, startup, role scope, diagnostic packages, new forms A-Z/categories/escaping and contact; PDF files rendered and confirmed seven pages each. Live Supabase SQL, RLS, actual browser/PWA print and actual printer behavior NOT executed in this environment. Do the above staging tests, including checking actual stored prescription data, before use.
+- Local checks: JS syntax and VM regression tests for pharmacy, startup, role scope, packages, forms, and v24 workflow controls/RPC payloads. Live Supabase SQL, RLS, actual browser/PWA print and actual printer behavior NOT executed in this environment. Do the above staging tests, including checking actual stored prescription data, before use.
 
 ## 7. Go-live sample reset (optional, pre-launch ONLY)
-The updated scripts in go-live include clinical_prescriptions in the archive/clear targets and preserve the inventory, catalog (including packages), staff and settings. Use only after tests finish, secure independent backup, all devices signed out and closed, online orders paused, preview counts verified, and every targeted operational record confirmed to be sample data. Follow the explicit confirmation and optional dummy patient directory removal instructions; reconcile stock by actual count, not a blind rollback. Never run automatically with this migration or after starting actual transactions. No sequences are reset.
+The updated scripts in go-live include clinical_prescriptions and both radiology review tables in the archive/clear targets and preserve the inventory, catalog (including packages), staff and settings. Use only after tests finish, secure independent backup, all devices signed out and closed, online orders paused, preview counts verified, and every targeted operational record confirmed to be sample data. Follow the explicit confirmation and optional dummy patient directory removal instructions; reconcile stock by actual count, not a blind rollback. Never run automatically with this migration or after starting actual transactions. No sequences are reset.
 
 ## Prior package workflow reference
 ## 3. Admin: create packages
@@ -66,16 +93,6 @@ Consultations > active assigned encounter > Laboratory / Radiology Request.
 - A test cannot be included twice in the same submission (e.g., from two packages, or package plus individual test). An overlapping selection is rejected before submission and again on the server.
 - Complete Consultation submits one locked internal charge to the Cashier plus separate departmental orders and existing notifications. External requests are printable clinical requests, not ACCU charges.
 - This preserves the previous one-request-per-encounter and assigned physician access rules.
-
-## 5. Walk-in / separate paper request (no fake consultation)
-For a registered patient with a new, authorized written request:
-- Receptionist, Administrator, MedTech or radiologic technologist: Laboratory / Radiology > + Package Request.
-- Cashier / Administrator: POS > Clinic / Lab > + Diagnostic Package.
-- Select patient, date, requesting clinician as written, and enter a unique paper reference. Tick the package(s), and optional extra tests. Confirm that the original authorized request was checked and not already encoded.
-- MedTech can encode laboratory-only packages; radiologic technologists can encode radiology-only packages. For a mixed package, use Reception, Cashier, Admin or the physician's authorized internal consultation request. Existing report-only radiologist privileges are not expanded.
-- Send Package to Cashier. A separate billing reference starting PKG- is created, not a physician consultation. One pending charge and real lab/radiology order(s) are created atomically. Cashier can then Load Charges and pay it normally.
-- Do not separately encode the components as paper orders or add them to POS. A repeated patient/paper reference or overlapping pending diagnostic charge is rejected. Check already-paid/other historical requests before creating a new request: the system cannot infer every duplicate clinical order.
-- Check payment status from the diagnostic worklist, consistent with the clinic's workflow.
 
 ## 6. Pricing, reports and records
 Each selected package produces only its configured total. For a fixed-price bundle, the server allocates the amount across service components proportionally to their regular prices, rounded in cumulative cents, with the last component adjusting the rounding remainder. If all regular prices are zero, the amount is divided evenly by component. Sum pricing uses current component prices. Separate optional tests and PF are additional.

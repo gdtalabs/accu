@@ -82,9 +82,9 @@
     if(!client||!status.user||status.profile?.role!=='Administrator')throw new Error('Administrator access required.');
     const {data,error}=await client.rpc('accu_save_diagnostic_package',{p_id:row?.id||null,p_revision:row?.revision??null,p_name:fields.name,p_mode:fields.mode,p_price:fields.price,p_members:fields.members,p_active:fields.active});if(error)throw error;return data;
   }
-  async function createPackageHandoff(patient,selection,doctor,reference,date){
-    if(!client||!status.user||!['Administrator','Cashier','Receptionist','Medical Technologist','Radiologic Technologist'].includes(status.profile?.role))throw new Error('Package encoding access required.');
-    const {data,error}=await client.rpc('accu_create_package_handoff',{p_patient:patient,p_selection:selection,p_doctor:doctor,p_reference:reference,p_date:date});if(error)throw error;return data;
+  async function createPackageHandoff(patient,selection,doctor,reference,date,indication,confirmed){
+    if(!client||!status.user||!['Administrator','Cashier','Receptionist','Medical Technologist','Radiologic Technologist'].includes(status.profile?.role))throw new Error('Diagnostic request encoding access required.');
+    const {data,error}=await client.rpc('accu_create_walkin_handoff',{p_patient:patient,p_selection:selection,p_doctor:doctor,p_reference:reference,p_date:date,p_indication:indication||'',p_confirmed:confirmed===true});if(error)throw error;return data;
   }
   async function loadWorkspace(){
     if(!client)return null;
@@ -162,7 +162,7 @@
     if(appRole==='Administrator'){
       // Patients and encounters are saved individually by their authorized workflows.
       await full('practitioners',db.practitioners);
-      await full('lab_orders',db.labOrders); await full('radiology_orders',db.radiologyOrders); // Service catalog is written only through manageService, never bulk sync.
+      // Diagnostic order updates use the protected per-order workflow RPCs.
       await full('medicines',db.inventory); await full('lab_supplies',db.labSupplies); await full('lab_supply_movements',db.labSupplyMovements);
       await insertOnly('transactions',db.transactions.filter(t=>!t.sourceEncounterId)); await full('pharmacy_returns',db.pharmacyReturns); await insertOnly('diagnostic_refunds',db.diagnosticRefunds||[]); await syncStoreCatalog(db.inventory);
       for(const [key,value] of Object.entries({clinic:db.clinic,pharmacyEntity:db.pharmacyEntity,meta:db.meta})){
@@ -173,9 +173,9 @@
     }else if(appRole==='Physician'){
       // Physician writes use savePaperConsultation only; never sync orders or other encounters.
     }else if(appRole==='Medical Technologist'){
-      await full('lab_orders',db.labOrders); await full('lab_supplies',db.labSupplies); await full('lab_supply_movements',db.labSupplyMovements);
+      await full('lab_supplies',db.labSupplies); await full('lab_supply_movements',db.labSupplyMovements);
     }else if(appRole==='Radiologic Technologist'||appRole==='Radiologist'){
-      await full('radiology_orders',db.radiologyOrders);
+      // Radiology reports and status are saved via versioned RPCs only.
     }else if(appRole==='Pharmacist'){
       await full('medicines',db.inventory); await insertOnly('transactions',db.transactions.filter(t=>!t.sourceEncounterId)); await insertOnly('pharmacy_returns',db.pharmacyReturns); await syncStoreCatalog(db.inventory);
     }else if(appRole==='Pharmacy Assistant'){
@@ -240,10 +240,41 @@
     if(status.user?.id!==uid||status.profile?.role!==role)throw new Error('Session changed.');
     return {order:data.data,patient:p.data?mapPatient(p.data):null};
   }
-  async function insertPaperOrder(table,order){
-    if(!client||!['lab_orders','radiology_orders'].includes(table))throw new Error('Invalid order table.');
-    const {error}=await client.from(table).insert({local_id:order.id,stable_uuid:order.uuid,data:order});
-    if(error)throw error;
+  async function diagnosticWorkflowRpc(name,args,roles){
+    const uid=status.user?.id,role=status.profile?.role;
+    if(!client||!uid||!roles.includes(role))throw new Error('Diagnostic workflow access denied.');
+    const {data,error}=await client.rpc(name,args);if(error)throw error;
+    if(status.user?.id!==uid||status.profile?.role!==role)throw new Error('Session changed.');
+    return data;
+  }
+  async function updateLabWorkflow(order,action,next,note,components){
+    return diagnosticWorkflowRpc('accu_update_lab_workflow',{p_order:order.id,p_revision:Number(order.workflowRevision||0),p_action:action,p_status:next,p_note:note,p_components:components},['Administrator','Medical Technologist']);
+  }
+  async function updateRadiologyStatus(order,next){
+    return diagnosticWorkflowRpc('accu_update_radiology_status',{p_order:order.id,p_revision:Number(order.workflowRevision||0),p_status:next},['Administrator','Radiologic Technologist','Radiologist']);
+  }
+  async function loadRadiologyReview(id){
+    return diagnosticWorkflowRpc('accu_get_radiology_review',{p_order:id},['Administrator','Radiologic Technologist','Radiologist']);
+  }
+  async function saveRadiologyReview(order,draft,action,payload){
+    const roles=action==='submit'?['Radiologic Technologist']:['Radiologist'];
+    return diagnosticWorkflowRpc('accu_radiology_review',{p_order:order.id,p_order_revision:Number(order.workflowRevision||0),p_revision:Number(draft?.revision||0),p_action:action,p_payload:payload},roles);
+  }
+  async function loadRadiologyWorklist(){
+    const uid=status.user?.id,role=status.profile?.role;
+    if(!client||!uid||!['Administrator','Receptionist','Radiologic Technologist','Radiologist'].includes(role))throw new Error('Radiology worklist access denied.');
+    const [orders,patients]=await Promise.all([pagedRows('radiology_orders','data'),pagedRows('patients','data,mrn,updated_at')]);
+    if(status.user?.id!==uid||status.profile?.role!==role)throw new Error('Session changed.');
+    return {orders:orders.map(x=>x.data),patients:patients.map(mapPatient)};
+  }
+  async function loadFinalRadiologyPrint(id){
+    const uid=status.user?.id,role=status.profile?.role;
+    if(!client||!uid||!['Administrator','Physician','Radiologist'].includes(role))throw new Error('Final report access denied.');
+    const {data,error}=await client.from('radiology_orders').select('data').eq('local_id',id).maybeSingle();
+    if(error)throw error;if(!data||data.data.status!=='Final')throw new Error('Final report not found or not authorized.');
+    const p=await client.from('patients').select('data,mrn,updated_at').eq('local_id',data.data.patientId).maybeSingle();if(p.error)throw p.error;
+    if(!p.data||status.user?.id!==uid||status.profile?.role!==role)throw new Error('Patient access denied or session changed.');
+    return {patient:mapPatient(p.data),rads:[data.data]};
   }
   async function loadLabWorklist(){
     const role=status.profile?.role,uid=status.user?.id;
@@ -433,5 +464,5 @@
     return communicationsChannel;
   }
   async function unsubscribeCommunications(){if(client&&communicationsChannel){await client.removeChannel(communicationsChannel);communicationsChannel=null}}
-  window.ACCUBackend={loadPrescriptions,savePrescription,voidPrescription,loadDiagnosticPackages,saveDiagnosticPackage,createPackageHandoff,loadLabWorklist,loadReleasedLabPrint,completeWithDiagnostics,loadPhysicianDiagnosticRequest,diagnosticPaymentStatus,loadNewDiagnosticOrder,getPaidDetails,editPaidDetails,cancelEncounter,changeCashierHandoff,loadCorrectionHistory,payCashierHandoff,configured,client,status,loadServiceCatalog,manageService,listArchivedPharmacy,archivePharmacyProduct,checkActivePharmacyCart,getProfile,signIn,signOut,loadWorkspace,syncWorkspace,loadPatientDirectory,lookupPatientMrn,savePatientIdentity,createEncounterIdentity,loadPatientEmr,saveEmrEncounter,saveEmrHistory,savePaperConsultation,insertPaperOrder,loadPhysicianClinical,listProfiles,listPhysicianDirectory,savePhysicianAssignment,createStaffUser,resetStaffPassword,updateStaffProfile,changeOwnPassword,updateOnlineOrderState,refreshPharmacyState,updateConsultQueue,updateConsultIntake,doctorReadyForPatient,markCashierQueuePaid,loadCashierQueue,loadAuthActivity,sendPatientResult,loadCommunications,loadMessageRecipients,markNotificationRead,markAllNotificationsRead,sendInternalMessage,sendDepartmentMessage,subscribeCommunications,unsubscribeCommunications};
+  window.ACCUBackend={updateLabWorkflow,updateRadiologyStatus,loadRadiologyReview,saveRadiologyReview,loadRadiologyWorklist,loadFinalRadiologyPrint,loadPrescriptions,savePrescription,voidPrescription,loadDiagnosticPackages,saveDiagnosticPackage,createPackageHandoff,loadLabWorklist,loadReleasedLabPrint,completeWithDiagnostics,loadPhysicianDiagnosticRequest,diagnosticPaymentStatus,loadNewDiagnosticOrder,getPaidDetails,editPaidDetails,cancelEncounter,changeCashierHandoff,loadCorrectionHistory,payCashierHandoff,configured,client,status,loadServiceCatalog,manageService,listArchivedPharmacy,archivePharmacyProduct,checkActivePharmacyCart,getProfile,signIn,signOut,loadWorkspace,syncWorkspace,loadPatientDirectory,lookupPatientMrn,savePatientIdentity,createEncounterIdentity,loadPatientEmr,saveEmrEncounter,saveEmrHistory,savePaperConsultation,loadPhysicianClinical,listProfiles,listPhysicianDirectory,savePhysicianAssignment,createStaffUser,resetStaffPassword,updateStaffProfile,changeOwnPassword,updateOnlineOrderState,refreshPharmacyState,updateConsultQueue,updateConsultIntake,doctorReadyForPatient,markCashierQueuePaid,loadCashierQueue,loadAuthActivity,sendPatientResult,loadCommunications,loadMessageRecipients,markNotificationRead,markAllNotificationsRead,sendInternalMessage,sendDepartmentMessage,subscribeCommunications,unsubscribeCommunications};
 })();
