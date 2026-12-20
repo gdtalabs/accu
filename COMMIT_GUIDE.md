@@ -14,11 +14,11 @@ Do not overwrite previous SQL files merely to install 22 and do not deploy v23 b
 
 ## 3. Clinic letterhead
 Defaults: (0945) 168 5131 and labdiagnosticcenteraccu@gmail.com.
-Admin > Clinic / Diagnostics Profile: existing Display name and Address are retained. Clinical forms service phone/email can be changed here; save business profiles, verify sync and refresh. Blank clinic address is omitted. These fields are separate from the existing business contact, so receipt settings are not changed.
+Admin > Clinic / Diagnostics Profile: existing Display name and Address are retained. Clinical forms service phone/email can be changed here; save business profiles, verify sync and refresh. A blank clinic address falls back to Doña Brigida, Tolosa, Leyte on clinical forms. Set the saved address here to the same value if a different address is present. These fields are separate from the existing business contact, so receipt settings are not changed.
 Clinical letterhead applies to released lab print, final radiology print, patient record, OPD, electronic diagnostic requests, and the new forms.
 
 ## 4. Blank paper forms — no patient/order/sale record created
-Consultations > Print Forms; Admin > Clinic / Diagnostics Profile > Print Forms; Lab/Radiology > Print Blank Form (existing request buttons).
+Consultations > Print Forms; Admin > Clinic / Diagnostics Profile > Print Forms; Lab/Radiology > Print Request Checklist.
 Choose form:
 - Laboratory Request / Radiology-X-ray Request
 - Ordinary prescription (Rx pad)
@@ -26,9 +26,9 @@ Choose form:
 - Medical Referral Form
 - Patient Instructions / Tagubilin (medications, home care, follow-up, return precautions)
 - Fit-to-work / school clearance (unmarked assessment options)
-Select A4 or short bond / Letter (8.5 x 11 in). Click Open Print Preview, then Print / Save as PDF. Use 100% scale, portrait, correct paper size, and turn off browser headers/footers. The compact diagnostic checklist is generated from active services in the selected department A-Z, excluding archived services. Choose a category if the catalog is very long. Preview attempts 2–4 columns; if space is insufficient, it warns rather than cutting off tests. Actual page count depends on catalog length, address, printer margins, and browser. Do not suppress extra pages or shrink text until illegible.
+Select A4 or short bond / Letter (8.5 x 11 in). Click Open Print Preview, then Print / Save as PDF. Use 100% scale, portrait, correct paper size, and turn off browser headers/footers. The form loads the current catalog from Supabase when opened; the compact diagnostic checklist lists active services in the selected department A-Z, excluding archived services. A failed or empty catalog is not printed as a pre-listed checklist. Export current lab & radiology service list (CSV) is available for creating an offline PDF from the real service names, not the starter/demo catalog. Choose a category if the catalog is very long. Preview attempts 2–4 columns; if space is insufficient, it warns rather than cutting off tests. Actual page count depends on catalog length, address, printer margins, and browser. Do not suppress extra pages or shrink text until illegible.
 For external services mark Outside facility and write the destination and other tests. Printing this blank form does not notify Cashier or create charges. For paper ACCU requests, staff encode the authorized request once via the existing paper-request workflow. The online electronic internal request is already sent to Cashier and departments; do not duplicate it.
-Standalone 7-page PDF sets are print-only generic templates (A4 and short bond). Because live catalog/settings are not accessible when generating them, the PDF clinic address is omitted and blank diagnostic checklist lines are provided. Print from the app for the actual saved address and current pre-listed tests.
+Standalone 7-page PDF sets are print-only generic templates (A4 and short bond). Because live catalog/settings are not accessible when generating them, the PDF clinic address uses the supplied Doña Brigida, Tolosa, Leyte, and blank diagnostic checklist lines are provided. Print from the app for the actual saved address and current pre-listed tests.
 
 ## 5. Physician-entered Rx (separate from POS)
 Open Consultations > Rx for an assigned encounter or Patient Record > Prescriptions > + New Prescription.

@@ -26,7 +26,7 @@ const seed = {
   clinic: {
     name:'ACCU Laboratory and Diagnostic Center',
     tradeName:'ACCU Laboratory and Diagnostic Center',
-    address:'',
+    address:'Doña Brigida, Tolosa, Leyte',
     contact:'',
     servicePhone:'(0945) 168 5131',
     serviceEmail:'labdiagnosticcenteraccu@gmail.com',
@@ -787,7 +787,7 @@ function emrRecordTabs(record,tab){const p=record.patient,clinical=emrClinicalRo
 }
 function clinicalLetterhead(title){
   const clinic=entityCfg('clinic')||{},name=String(clinic.name||seed.clinic.name).trim()||seed.clinic.name;
-  const address=String(clinic.address||'').trim(),contact=[String(clinic.servicePhone??'(0945) 168 5131').trim(),String(clinic.serviceEmail??'labdiagnosticcenteraccu@gmail.com').trim()].filter(Boolean).join(' · ');
+  const address=String(clinic.address||'').trim()||'Doña Brigida, Tolosa, Leyte',contact=[String(clinic.servicePhone??'(0945) 168 5131').trim(),String(clinic.serviceEmail??'labdiagnosticcenteraccu@gmail.com').trim()].filter(Boolean).join(' · ');
   const logo=new URL('accu-logo.jpeg',document.baseURI||location.href).href;
   return `<div class="accu-letterhead" style="display:flex;align-items:center;gap:14px;border-bottom:2px solid #183f69;padding:0 0 10px;margin:0 0 12px;break-inside:avoid;text-align:left"><img src="${esc(logo)}" alt="ACCU logo" style="width:105px;max-height:70px;object-fit:contain;flex:none"><div style="flex:1;min-width:0"><h1 style="font:700 19px/1.2 Arial,sans-serif;margin:0;color:#163b64">${esc(name)}</h1>${address?`<div style="font:11px/1.4 Arial,sans-serif;margin-top:3px;white-space:pre-wrap">${esc(address)}</div>`:''}${contact?`<div style="font:11px/1.4 Arial,sans-serif">${esc(contact)}</div>`:''}<div style="font:700 15px/1.3 Arial,sans-serif;margin-top:7px;color:#111;letter-spacing:.03em">${esc(title)}</div></div></div>`;
 }
@@ -1018,12 +1018,15 @@ function clinicalFormWindow(w,title,body,initialPaper='A4',compact=false){
  message.textContent=sheet.scrollHeight>limit?'Long form: may use extra pages. For blank requests select a category or reduce the test list; no entries are hidden.':'Designed for one page at 100% scale. Check print preview.';};
  select.onchange=layout;d.getElementById('pfPrint').onclick=()=>{layout();w.print();};d.getElementById('pfClose').onclick=()=>w.close();layout();w.addEventListener('load',layout);sheet.querySelectorAll('img').forEach(img=>img.addEventListener('load',layout));w.focus();
 }
-function blankDiagnosticBody(kind,category='all'){
- const services=sortedDiagnosticServices(activeServices().filter(s=>kind==='lab'?['Laboratory','Diagnostic'].includes(s.type):s.type==='Radiology')).filter(s=>category==='all'||diagnosticCategory(s)===category);
+function diagnosticFormServices(kind,source=activeServices(),category='all'){
+ return sortedDiagnosticServices((source||[]).filter(s=>!s.archivedAt&&String(s.name||'').trim()&&(kind==='lab'?['Laboratory','Diagnostic'].includes(s.type):s.type==='Radiology'))).filter(s=>category==='all'||diagnosticCategory(s)===category);
+}
+function blankDiagnosticBody(kind,category='all',source=activeServices()){
+ const services=diagnosticFormServices(kind,source,category);
  return blankPatientFields()+formChoice(['ACCU (internal)','Outside facility'])+formField('Outside facility / referred to:','',true)+formLines('Clinical indication / relevant findings',1)+'<h3 class="pf-title">Requested tests / studies'+(category==='all'?'':' — '+esc(category))+'</h3>'+(services.length?'<div class="pf-cols">'+services.map(s=>formCheck(s.name)).join('')+'</div>':'<p class="pf-note">No catalog items in this selection. Write the requested tests below.</p>')+formLines('Other tests / studies not listed',2)+formLines('Special instructions / relevant precautions',1)+formField('Paper reference (if used):','',true)+formSignature('Requesting physician')+'<p class="pf-note">Tick only the required tests. For an outside facility, use this paper request; it does not create an ACCU order or charge.</p>';
 }
-function blankFormBody(kind,category){
- if(kind==='lab'||kind==='radiology')return blankDiagnosticBody(kind,category);
+function blankFormBody(kind,category,source=activeServices()){
+ if(kind==='lab'||kind==='radiology')return blankDiagnosticBody(kind,category,source);
  const p=blankPatientFields();
  if(kind==='rx')return p+'<h2 style="font-size:30pt;margin:10px 0;color:#183f69">Rx</h2><p class="pf-note">Write the generic name, strength, dosage form, quantity, and complete directions for each medicine.</p>'+Array.from({length:5},(_,i)=>formLines((i+1)+'. Medicine / directions / quantity',3)).join('')+formSignature()+'<p class="pf-note">For ordinary prescriptions; use applicable special prescription forms where required. Complete and sign by the attending physician.</p>';
  if(kind==='medcert')return p+'<p>This is to certify that the above-named patient was evaluated on:</p>'+formField('Date / time:','',true)+formLines('Clinical findings / diagnosis (include only as appropriate and authorized)',4)+formLines('Medical recommendation / advised period of rest, if clinically indicated',3)+formField('Purpose of certificate:','',true)+formSignature('Attending physician')+'<p class="pf-note">Complete after clinical evaluation. Certificate is not valid merely by printing this blank form.</p>';
@@ -1032,10 +1035,26 @@ function blankFormBody(kind,category){
  return p+formLines('Medicines / treatment: as directed by physician',4)+formLines('Home care / activity / diet instructions',4)+formLines('Follow-up: date, time, location / tests',3)+formLines('Warning signs and where to seek help',3)+formSignature('Attending physician')+'<p class="pf-note">Tagubilin sa pasyente: itanong sa doktor kung may hindi malinaw sa nakasulat na instructions.</p>';
 }
 function formsButton(){return canPrintForms()?'<button class="secondary" onclick="openClinicalForms()">Print Forms</button>':'';}
+function diagnosticCatalogCsv(source){
+ const cell=x=>'"'+String(x??'').replace(/^[=+@\-\t\r]/,m=>"'"+m).replace(/"/g,'""')+'"';
+ return ['department,category,service_name',...['lab','radiology'].flatMap(k=>diagnosticFormServices(k,source).map(s=>[k==='lab'?'Laboratory':'Radiology',diagnosticCategory(s),s.name].map(cell).join(',')))].join('\r\n');
+}
 window.openClinicalForms=function(preselect='lab'){
  if(!canPrintForms())return alert('Clinical forms access required.');
- modal('Print Blank Clinical Forms',`<p class="muted">Blank forms only. No patient, order, billing or prescription record will be created.</p><div class="form-grid"><div class="field full"><label>Form</label><select id="pfKind">${CLINICAL_FORMS.map(([k,l])=>'<option value="'+k+'" '+(k===preselect?'selected':'')+'>'+esc(l)+'</option>').join('')}</select></div><div class="field"><label>Paper size</label><select id="pfSize"><option value="A4">A4</option><option value="letter">Short bond / Letter (8.5 × 11 in)</option></select></div><div id="pfCatField" class="field"><label>Checklist scope</label><select id="pfCategory"></select></div></div><p class="muted">Diagnostic lists use currently active services, A–Z. Choose a category if the full checklist is too long. Outside requests can be written in the blank lines.</p>`,()=>{const k=v('pfKind'),cat=v('pfCategory')||'all',p=v('pfSize');const w=window.open('','_blank');if(!w)return alert('Allow pop-ups to print.');clinicalFormWindow(w,CLINICAL_FORMS.find(x=>x[0]===k)[1],blankFormBody(k,cat),p,['lab','radiology'].includes(k));},'Open Print Preview');
- const choose=()=>{const kind=v('pfKind'),diag=['lab','radiology'].includes(kind),element=document.getElementById('pfCategory');document.getElementById('pfCatField').style.display=diag?'':'none';const cats=diag?diagnosticGroups(activeServices().filter(s=>kind==='lab'?['Laboratory','Diagnostic'].includes(s.type):s.type==='Radiology')).map(([cat])=>cat):[];element.innerHTML='<option value="all">All active services A–Z</option>'+cats.map(x=>'<option value="'+esc(x)+'">'+esc(x)+'</option>').join('');};document.getElementById('pfKind').onchange=choose;choose();
+ const uid=currentStaffUserId(),role=activeRole;
+ let catalog=null,loadError='',loading=true;
+ modal('Print Clinical Forms / Request Checklists',`<p class="muted">Print blank patient fields with pre-listed diagnostic services and empty checkboxes. Printing does not create an order or charge.</p><div class="form-grid"><div class="field full"><label>Form</label><select id="pfKind">${CLINICAL_FORMS.map(([k,l])=>'<option value="'+k+'" '+(k===preselect?'selected':'')+'>'+esc(l)+'</option>').join('')}</select></div><div class="field"><label>Paper size</label><select id="pfSize"><option value="A4">A4</option><option value="letter">Short bond / Letter (8.5 × 11 in)</option></select></div><div id="pfCatField" class="field"><label>Checklist scope</label><select id="pfCategory"></select></div></div><p id="pfCatalogStatus" class="muted" role="status"></p><p class="muted">Choose a category if the full checklist is too long. Tests not offered at ACCU may be written in the Other tests lines.</p><button id="pfExportCatalog" type="button" class="secondary" disabled>Export current lab & radiology service list (CSV)</button>`,()=>{
+  if(uid!==currentStaffUserId()||role!==activeRole||!canPrintForms())return alert('Session changed. Reopen Print Forms.');
+  const k=v('pfKind'),cat=v('pfCategory')||'all',p=v('pfSize'),diag=['lab','radiology'].includes(k);
+  if(diag&&(!catalog||!diagnosticFormServices(k,catalog,cat).length))return alert('No verified active services in this selection. Check the service catalog and reopen Print Forms.');
+  const w=window.open('','_blank');if(!w)return alert('Allow pop-ups to print.');clinicalFormWindow(w,CLINICAL_FORMS.find(x=>x[0]===k)[1],blankFormBody(k,cat,catalog||[]),p,diag);
+ },'Open Print Preview');
+ const form=document.getElementById('pfKind'),scope=document.getElementById('pfCategory'),status=document.getElementById('pfCatalogStatus'),preview=document.getElementById('modalSave'),exporter=document.getElementById('pfExportCatalog');
+ const dialogActive=()=>document.getElementById('pfKind')===form&&uid===currentStaffUserId()&&role===activeRole&&canPrintForms();
+ const update=()=>{const k=form.value,diag=['lab','radiology'].includes(k),count=catalog&&diag?diagnosticFormServices(k,catalog,scope.value||'all').length:0;preview.disabled=diag&&(loading||!catalog||!count);exporter.disabled=loading||!catalog||!['lab','radiology'].some(x=>diagnosticFormServices(x,catalog).length);status.textContent=loading?'Refreshing active service catalog…':loadError?loadError:diag?count+' active services in this checklist. Tick on the printed paper.':'Active service catalog loaded.';};
+ const choose=()=>{const kind=form.value,diag=['lab','radiology'].includes(kind);document.getElementById('pfCatField').style.display=diag?'':'none';const cats=diag&&catalog?diagnosticGroups(diagnosticFormServices(kind,catalog)).map(([cat])=>cat):[];scope.innerHTML='<option value="all">All active services A–Z</option>'+cats.map(x=>'<option value="'+esc(x)+'">'+esc(x)+'</option>').join('');update();};form.onchange=choose;scope.onchange=update;choose();
+ exporter.onclick=()=>{if(!dialogActive()||!catalog)return;const url=URL.createObjectURL(new Blob(['\ufeff',diagnosticCatalogCsv(catalog)],{type:'text/csv;charset=utf-8'})),a=document.createElement('a');a.href=url;a.download='ACCU_Active_Diagnostic_Services.csv';document.body.appendChild(a);a.click();a.remove();setTimeout(()=>URL.revokeObjectURL(url),5000);};
+ (async()=>{try{if(!window.ACCUBackend?.configured||!window.ACCUBackend?.loadServiceCatalog)throw new Error('Live catalog unavailable. Sign in and reconnect to ACCU.');const rows=await window.ACCUBackend.loadServiceCatalog();if(!Array.isArray(rows))throw new Error('Unable to verify service catalog.');catalog=rows;}catch(e){loadError='Service catalog cannot be verified. Reopen Print Forms after reconnecting. Other blank forms remain available.';catalog=null;}finally{loading=false;if(dialogActive())choose();}})();
 };
 window.printDiagnosticRequestForm=function(kind){window.openClinicalForms(kind);};
 function rxAccess(patientId){return emrClinicalRole()&&!!currentStaffUserId()&&(activeRole!=='Physician'||physicianPatientIdSet().has(patientId));}
@@ -1078,7 +1097,7 @@ function openRxEntry(patientId,encounterId,encounters){
 function renderLab(){
   const canSupplies=['Administrator','Medical Technologist'].includes(activeRole);
   if(!canSupplies) labActiveTab='orders';
-  const addOrder=can('createLab')?`<div class="inline-actions"><button class="secondary" onclick="printDiagnosticRequestForm('lab')">Print Blank Form</button><button class="secondary" onclick="openWalkInPackage()">+ Package Request</button><button class="primary" onclick="openLabModal()">+ Encode Paper Request</button></div>`:'';
+  const addOrder=can('createLab')?`<div class="inline-actions"><button class="secondary" onclick="printDiagnosticRequestForm('lab')">Print Request Checklist</button><button class="secondary" onclick="openWalkInPackage()">+ Package Request</button><button class="primary" onclick="openLabModal()">+ Encode Paper Request</button></div>`:'';
   const tabs=canSupplies?`<div class="subtabs"><button class="subtab ${labActiveTab==='orders'?'active':''}" onclick="setLabTab('orders')">Orders</button><button class="subtab ${labActiveTab==='supplies'?'active':''}" onclick="setLabTab('supplies')">Lab Supplies</button></div>`:'';
   const target=document.getElementById('laboratory');
   if(labActiveTab==='supplies'&&canSupplies){
@@ -1142,7 +1161,7 @@ window.openLabSupplyMovement=function(id,mode){
 
 
 function renderRadiology(){
-  const add=can('createRadiology')?`<div class="inline-actions"><button class="secondary" onclick="printDiagnosticRequestForm('radiology')">Print Blank Form</button><button class="secondary" onclick="openWalkInPackage()">+ Package Request</button><button class="primary" onclick="openRadiologyModal()">+ Encode Paper Request</button></div>`:'';
+  const add=can('createRadiology')?`<div class="inline-actions"><button class="secondary" onclick="printDiagnosticRequestForm('radiology')">Print Request Checklist</button><button class="secondary" onclick="openWalkInPackage()">+ Package Request</button><button class="primary" onclick="openRadiologyModal()">+ Encode Paper Request</button></div>`:'';
   const pending=db.radiologyOrders.filter(o=>o.status!=='Final').length;
   const forReading=db.radiologyOrders.filter(o=>['Performed','For Reading'].includes(o.status)).length;
   const finalToday=db.radiologyOrders.filter(o=>o.status==='Final'&&o.date===today()).length;
