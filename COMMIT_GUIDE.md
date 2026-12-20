@@ -1,46 +1,25 @@
-# ACCU v27.2 — Diagnostic result PDF attachments
+# ACCU v27.3 — Cashier combo centavo totals hotfix
 
-This is the next incremental patch **after v27.1 Cashier Packages**. It keeps the v27.1 package POS, the v27 operations module, existing staff/accounts, catalogs, inventory, records, and encoded laboratory/radiology workflows. It does not clear any sample transactions.
+## Why a discounted combo could not complete
+The v21 package migration already allocates the fixed package price across all included tests in exact centavos, and the v23 walk-in request migration stores these server-authoritative allocated charges. The cashier's JavaScript previously added the amounts using binary floating-point numbers and sent the raw subtotal to `accu_pay_handoff`. Example: a saved ₱500.03 combo with allocated prices ₱166.68, ₱166.67 and ₱166.68 produced the JSON subtotal `500.03000000000003`; PostgreSQL correctly rejected the mismatch against numeric ₱500.03 with "Incorrect transaction totals." The discount calculation also previously used binary floating-point rounding, which can differ from PostgreSQL at exact half-cent ties.
 
-## Install on a test project first
-1. Retain your current Git commit and back up the existing database. Confirm the required earlier migrations, including 23 (walk-in diagnostics and radiology review), plus 24 for v27 operations, ran successfully. Don't rerun unrelated historical migrations.
-2. In Supabase SQL Editor, create a NEW query. Open the SQL file inside this ZIP under `supabase/25_diagnostic_result_files.sql`, select and copy its **entire** contents, then run the full script once. Do not paste it into an existing function or partial migration. (Migration number 25 is a SQL migration number, not the earlier app version v25.)
-3. Expected final output: `attachment_rpc = accu_diagnostic_files(text,text,text,jsonb)` and `private_bucket = true`. If any error, stop and capture the full error. The migration is transactional. Check Supabase Storage → Files for the new `accu-result-reports` bucket, PRIVATE, max 10 MiB, allowed MIME application/pdf. The migration will not quietly change an existing misconfigured bucket.
-4. Commit only `app.js`, `index.html`, and `service-worker.js` at the website root. Optional: store the SQL in your migration folder for version history, but don't expect GitHub Pages to execute it. Do not replace `backend.js`, `operations-v27.js`, `config.js`, any logo, or other existing files.
-5. Redeploy, hard refresh / reopen installed ACCU PWA on every device. The static cache version is 27.2.
-6. Do the tests below using synthetic patients and synthetic PDFs. Do not use actual patient reports until all access-control and workflow tests pass. The patch was checked with Node syntax and mocked frontend tests; SQL was not executed against the live project.
+## Changes
+- Sum all saved charges using exact integer centavos. Keep the discounted package component allocation and original package metadata; do not use the unbundled catalog prices or subtract package savings twice.
+- Compute optional percentage discount in hundredths of a percent with half-up centavo rounding, matching PostgreSQL numeric. Calculate cash tender and exact change using the same centavo arithmetic. Ordinary JSON numbers are transmitted after exact calculation.
+- Package totals shown in the cart/receipt are exactly the sum of the included line amounts. The cashier rejects an inconsistent or incomplete package snapshot; reload the original charge, do not change line amounts manually.
+- Values with invalid or sub-centavo money precision, out-of-range percentages, fractional-cent line charges, and insufficient cash are blocked with a message instead of being silently rounded or accepted. Discount percentage uses the existing UI's 0.01% step.
+- No database schema, historical payments, catalog prices, patient records or inventory rows changed. The existing server-side per-line, package revision, patient, status, amount, role and duplicate-payment validation remains intact. Existing separate pharmacy transactions remain in place.
+- Based on v27.2 frontend, including the diagnostic result PDF attachment UI. The PDF feature still requires migration 25 from the prior patch; installing this hotfix does not run or replace that migration.
 
-## Laboratory (existing LIS with exported results)
-- Select the correct order in Laboratory Worklist, verify patient + MRN + DOB and tests.
-- Confirm existing linked charge if electronic; mark the specimen Collected/Processing/For Validation.
-- Click Result Files / Upload PDF → choose a PDF (max 10 MiB) → enter source on the report → confirm patient and request → Upload for Review.
-- The MedTech opens the original file, checks patient, clinical verification and order coverage. Release PDF when finalized. Confirm it covers all tests if this is the order's first/final release. A PDF-only report becomes Released without typing analytes.
-- For an already released structured result, a reviewed PDF can be added as a supplement. If a structured draft already exists, finish its existing validation workflow before attaching a supplement; do not finalize a contradictory unsigned draft.
+## Install (no NEW SQL for this hotfix)
+1. Preserve your prior Git commit for rollback. This is a replacement for the v27.1/v27.2 frontend **on top of** v27 Operations and previously installed diagnostic package and walk-in migrations 21 and 23 (and migration 24 for operations).
+2. Upload/replace only `app.js`, `index.html`, and `service-worker.js` at the existing GitHub website root. Leave backend.js, operations-v27.js, config.js, style.css, logos and other files alone.
+3. Commit and wait for the deployment. Hard-refresh all cashier browsers, and close/reopen installed PWA. Static cache now uses 27.3. If an old screen persists, verify the loaded app.js?v=27.3 before retrying.
+4. If a combo request was already saved and the earlier checkout failed, **do not recreate the request**. Check Reports and Pending Charges first to verify that it was not already paid. If still Pending, Refresh Charges → Load Charges on the existing request → enter tender/payment → Complete Transaction.
+5. If invoice/reference was recorded separately, avoid issuing duplicate invoices; follow the clinic's reconciliation procedure.
 
-## Radiology (existing RIS/PACS with exported written reports)
-- Check the patient and request, complete electronic linked payment, mark imaging Performed or For Reading.
-- RadTech uses Result Files / Upload PDF. The upload moves to Pending review and generates a department notification. The worklist button indicates a pending review after refresh.
-- Radiologist opens the original PDF and reviews the report and images, confirms patient/order, enters reviewing license, and selects Verify & Release PDF. Only the Radiologist role may release a radiology PDF. RadTech may not attest to radiologic interpretation or verification on the physician's behalf.
-- If the attached report covers the full order and no competing typed report draft exists, it becomes Final without retyping. If a typed draft exists, complete the existing review first and then add the verified PDF as a supplement.
-
-## Physician / Patient Record
-- Open assigned patient → Lab Results or Radiology → Open Result Files. Only released attachments on currently released/final orders are listed/downloadable by assigned physicians. Administrator may inspect files; department access is separated. Reception and Cashier cannot access PDFs.
-- Click Download / open PDF and open/print the original in the device's PDF viewer. For PDF-only results, no blank structured result or impression is generated. For combined record printouts, PDF content is separate from the printed clinical summary and must be opened/printed separately. Clinical result values inside a PDF are NOT converted to structured data, searched, or exported as coded observations automatically.
-- Existing final-result notification triggers are used on initial order release. Additional PDFs on already-finalized orders appear on refresh; this patch does not add a separate physician alert for supplemental attachments.
-- The old text-only result-email button is hidden for orders with a released PDF attachment; this patch does not implement PDF email, patient portal release, direct LIS/PACS connection, DICOM or automatic OCR.
-
-## Data safety and recovery
-- Private Storage bucket uses authenticated download with per-order / patient assignment checks; application does not generate public links or signed sharing URLs. File name is random, no patient name in storage key. Release and rejection are audited.
-- Do not upload unknown/untrusted PDFs. MIME/size and basic browser PDF header checks are not a malware scanner or a digital-signature validator.
-- No overwriting or deletion by staff. Unconfirmed/interrupted uploads can be confirmed by uploader if file reached Storage, or rejected with reason and uploaded using a new reservation. Rejected files are retained and blocked from physician view. Released files remain in history; corrections to already released reports require the clinic's authorized amendment procedure; a new supplementary file does not silently replace an old report.
-- Storage objects need separate secure backups and restore testing in addition to the database backup. Retain both data and files; avoid putting patient PDFs in GitHub, unencrypted shared drives or public buckets. Downloads on workstations remain copies; follow clinic privacy, device and retention controls.
-- If purging SAMPLE transactions, separately plan cleanup of sample attached files using authorized Storage API operations and metadata reconciliation. Do not wipe real inventory, settings, staff or files; don't delete rows in `storage.objects` via SQL to remove stored bytes.
-
-## Required go-live checks (staging, sample orders)
-- Verify PDF max size, allowed MIME, wrong file type and upload-resume flow. Verify a 10+ MiB PDF fails and a valid small PDF uploads. Use mock clinical data.
-- Test paid and unpaid linked requests. Unpaid upload/release must fail. Test wrong identity/order confirmation; confirm upload never attaches to a different patient.
-- Test lab upload → Pending review → release. No physician access before release; assigned physician sees/downloads immediately after refresh. Test PDF-only first release and separate supplement to existing encoded results; print/download original.
-- Test Radiologic Technologist upload and attempt to release (must fail), Radiologist review with missing license (must fail), then valid verification. Test typed draft conflicts and returned/rejected attachments. Check receiving department notification and original physician release notification.
-- Sign in as a different Physician, Cashier, Receptionist, and other department staff; test metadata RPC and direct private object paths with their authenticated session (not admin/service role). Test anonymous requests and bucket visibility. All unauthorized access and writes must fail. Confirm own assigned patient works, and reassignment/revocation removes access.
-- Test attempted overwrite/delete with authenticated staff account (must fail). Validate stale revision and pending report safeguards. Ensure no accidental exposure in logs, local/offline cache, or result email.
-- Test PDF-only final report lock, structured lab results, existing radiology verification, EMR, pharmacy, pending charges, packages, v27 operations, and backups. Keep the prior deployment for rollback (rollback UI alone does not remove the private files or migration).
+## Test before processing actual payments
+- On staging, set a fixed combo with three services normally costing ₱250 each and a combo price of ₱500.03. The allocation can produce centavo values such as ₱166.68, ₱166.67, ₱166.68. Confirm the cart and transaction subtotal are exactly ₱500.03, not ₱750, and exact cash ₱500.03 produces zero change.
+- Test tender ₱600.05 and additional authorized custom discount 12.35%: subtotal ₱500.03, discount ₱61.75, due ₱438.28, change ₱161.77. Test noncash and insufficient cash.
+- Check sum-priced and fixed-price packages, mixed departments, multiple nonoverlapping combos, PF plus diagnostic charge, normal single tests, pharmacy sale, pending charge reload, receipt and diagnostic worklist status. Confirm no accidental duplicate payment. If your existing package total differs from its saved allocations, stop and contact admin; this patch does not override server amounts.
+- Verified: Node syntax, synthetic fixture reproducing the exact former floating-point failure, full mocked checkout for cash/noncash and discount, server-like exact-cent checks, prior startup/catalog/EMR/attachment regressions. Not run against your live Supabase deployment. If the same error remains after deploying and reloading, send a screenshot of the exact error, combo amount, and displayed line amounts (hide patient details). Do not bypass validation or collect a second payment.

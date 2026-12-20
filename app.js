@@ -567,19 +567,69 @@ function nextPaymentReceiptNumber(entity='clinic'){
 }
 
 
-function discountRate(){
-  const n=Math.max(0,Math.min(100,Number(saleDraft.discountPercent||0)));
-  return n/100;
+// ACCU v27.3: exact decimal money at POS. Supabase validates NUMERIC totals
+// against the original package allocation, so never transmit a binary-float sum.
+// BigInt is internal only: transaction payloads remain ordinary JSON numbers.
+const POS_MAX_CENTS=100000000000000n; // PHP 1 trillion, within safe centavo serialization range.
+function posDecimal(value,label){
+  const raw=String(value??'').trim();
+  if(raw.length>40||! /^(?:\d+(?:\.\d*)?|\.\d+)$/.test(raw))throw new Error(label+' must be a valid nonnegative number.');
+  const [whole,decimal='']=raw.split('.'),fraction=decimal.replace(/0+$/,'');
+  if(fraction.length>12)throw new Error(label+' has too many decimal places.');
+  return {n:BigInt((whole||'0')+fraction),scale:10n**BigInt(fraction.length)};
+}
+function posCents(value,label){
+  const {n,scale}=posDecimal(value,label),product=n*100n;
+  if(product%scale!==0n)throw new Error(label+' must use whole centavos (at most 2 decimal places).');
+  const cents=product/scale;
+  if(cents>POS_MAX_CENTS)throw new Error(label+' exceeds the supported amount.');
+  return cents;
+}
+function posPeso(cents){
+  if(cents<0n||cents>POS_MAX_CENTS)throw new Error('Transaction amount exceeds the supported range.');
+  return Number(cents)/100;
+}
+function posLineCents(line){
+  const name=String(line.name||'Item'),price=posCents(line.price,'Price for '+name);
+  const qty=posDecimal(line.qty,'Quantity for '+name);
+  if(qty.n===0n)throw new Error('Quantity must be positive: '+name);
+  const lineCents=price*qty.n;
+  if(lineCents%qty.scale!==0n)throw new Error('Line amount for '+name+' is fractional below one centavo. Correct quantity or price.');
+  const result=lineCents/qty.scale;
+  if(result>POS_MAX_CENTS)throw new Error('Line amount exceeds the supported range.');
+  return result;
+}
+function posSubtotalCents(lines=cart){
+  const cents=lines.reduce((sum,line)=>sum+posLineCents(line),0n);
+  if(cents>POS_MAX_CENTS)throw new Error('Cart total exceeds the supported range.');
+  return cents;
+}
+function posExactTotals(lines,percent){
+  const subtotal=posSubtotalCents(lines);
+  // Hundredths of a percent (basis points), exactly matching the UI's 0.01% step.
+  const pct=posCents(String(percent??'').trim()===''?'0':percent,'Discount percentage');
+  if(pct>10000n)throw new Error('Discount percentage must be between 0 and 100.');
+  // Round nonnegative values half-up, matching PostgreSQL round(numeric, 2).
+  const discount=(subtotal*pct+5000n)/10000n;
+  return {subtotal:posPeso(subtotal),discountAmount:posPeso(discount),total:posPeso(subtotal-discount),discountPercent:posPeso(pct)};
+}
+function posCashAmounts(tendered,total){
+  const tender=posCents(String(tendered??'').trim()===''?'0':tendered,'Amount tendered');
+  const due=posCents(total,'Total due');
+  return {tendered:posPeso(tender),change:posPeso(tender>due?tender-due:0n),sufficient:tender>=due};
+}
+function posChangeLabel(tendered,sale){
+  try{return sale.error?'—':money(posCashAmounts(tendered,sale.total).change);}
+  catch{return '—';}
 }
 function computeSale(){
-  const subtotal=cartTotal();
-  const rate=discountRate();
-  const discountAmount=+(subtotal*rate).toFixed(2);
-  const netTotal=+(subtotal-discountAmount).toFixed(2);
+  let subtotal,discountAmount,netTotal,discountPercent;
+  try{const exact=posExactTotals(cart,saleDraft.discountPercent);({subtotal,discountAmount,total:netTotal,discountPercent}=exact);}
+  catch(e){return {error:e.message||'Invalid amount in cart.',subtotal:0,discountAmount:0,total:0,discountPercent:0,vatableSales:0,vatAmount:0,vatExemptSales:0,zeroRatedSales:0,nonVatSales:0,unclassified:[]};}
   const c=entityCfg(currentSaleEntity());
   const taxType=String(c.taxType||'NON-VAT').toUpperCase();
   const vatRate=Math.max(0,Number(c.vatRate||12))/100;
-  const out={subtotal,discountAmount,total:netTotal,vatableSales:0,vatAmount:0,vatExemptSales:0,zeroRatedSales:0,nonVatSales:0,unclassified:[]};
+  const out={subtotal,discountAmount,total:netTotal,discountPercent,vatableSales:0,vatAmount:0,vatExemptSales:0,zeroRatedSales:0,nonVatSales:0,unclassified:[]};
   if(taxType!=='VAT'){
     out.nonVatSales=netTotal;
     return out;
@@ -781,7 +831,7 @@ function opdPrint(record,c,note,w){if(!emrClinicalRole()||!note||!w)return;const
 function emrNoteFor(record,c){return (record.notes||[]).find(n=>n.encounter_local_id===c.id&&n.practitioner_local_id===c.practitionerId)}
 function emrClinicalRole(){return ['Administrator','Physician'].includes(activeRole)}
 function emrOrderHeading(o){return `<div class="record-row"><span>${esc(o.date||'—')} · ${esc(o.paperReference||o.id||'Diagnostic request')}</span><strong>${esc(o.status||'—')}</strong><small>${[...(o.tests||[])].sort(diagnosticCollator.compare).map(esc).join(', ')}${o.orderedBy?' · '+esc(o.orderedBy):''}${esc(packageLabel(o.serviceSnapshots||[]))}</small></div>`}
-// ACCU 27.2 result file UI. Metadata and PDF bytes are queried only on demand; never persisted in db/localStorage.
+// ACCU 27.2+ result file UI. Metadata and PDF bytes are queried only on demand; never persisted in db/localStorage.
 const RESULT_PDF_BUCKET='accu-result-reports',RESULT_PDF_LIMIT=10*1024*1024;
 function resultFileDeptRoles(dept){return dept==='Laboratory'?['Medical Technologist']:['Radiologic Technologist','Radiologist'];}
 function resultFileCanUpload(dept){return resultFileDeptRoles(dept).includes(activeRole);}
@@ -1012,7 +1062,26 @@ function validateDiagnosticSelection(picked){
 }
 function packageNames(items=[]){return [...new Set(items.map(x=>x.packageName).filter(Boolean))].sort(diagnosticCollator.compare);}
 function packageLabel(items=[]){const names=packageNames(items);return names.length?' · Package: '+names.join(', '):'';}
-function packageChargeSummary(items=[]){const groups=new Map();for(const item of items){if(!item.packageId)continue;const prior=groups.get(item.packageId)||{name:item.packageName,amount:0};prior.amount+=Number(item.price||0)*Number(item.qty||1);groups.set(item.packageId,prior);}return groups.size?`<div class="summary-box" style="margin:8px 0"><strong>Package totals (included in line items)</strong>${[...groups.values()].map(p=>`<div class="summary-row"><span>${esc(p.name)}</span><strong>${money(p.amount)}</strong></div>`).join('')}</div>`:'';}
+function posPackageGroups(items=[]){
+  const groups=new Map();
+  for(const item of items){if(!item.packageId)continue;const group=groups.get(item.packageId)||{name:item.packageName,items:[]};group.items.push(item);groups.set(item.packageId,group);}
+  return groups;
+}
+function posValidatePackageCharges(items,sourceEncounterId){
+  const groups=posPackageGroups(items);
+  if(!groups.size)return;
+  if(!sourceEncounterId)throw new Error('Use Load Charges for the original diagnostic package request.');
+  for(const group of groups.values()){
+    const actual=posSubtotalCents(group.items);
+    // Older rows may lack packageTotal. Server still verifies all snapshot fields.
+    const saved=group.items.filter(i=>i.packageTotal!==undefined&&i.packageTotal!==null);
+    if(saved.some(i=>posCents(i.packageTotal,'Saved package price')!==actual))throw new Error('Saved package charges do not match the package total. Refresh Charges and load the original request; do not enter a new request.');
+  }
+}
+function packageChargeSummary(items=[]){
+  const groups=posPackageGroups(items);
+  return groups.size?`<div class="summary-box" style="margin:8px 0"><strong>Package totals (included in line items)</strong>${[...groups.values()].map(g=>{let amount='Check saved charge';try{amount=money(posPeso(posSubtotalCents(g.items.map(i=>({...i,qty:i.qty??1})))));}catch{}return `<div class="summary-row"><span>${esc(g.name)}</span><strong>${esc(amount)}</strong></div>`;}).join('')}</div>`:'';
+}
 
 async function reloadPackageCatalog(){const uid=currentStaffUserId(),role=activeRole;const [services,packages]=await Promise.all([window.ACCUBackend.loadServiceCatalog(),window.ACCUBackend.loadDiagnosticPackages()]);if(uid!==currentStaffUserId()||role!==activeRole)throw new Error('Session changed. Reopen the catalog.');db.services=services;diagnosticPackages=packages;return packages;}
 window.openPackageManager=async function(){
@@ -1496,16 +1565,15 @@ function captureSaleDraft(){
   if(discountPercent)saleDraft.discountPercent=discountPercent.value;
   if(officialInvoiceRef)saleDraft.officialInvoiceRef=officialInvoiceRef.value;
 }
-function cartTotal(){return cart.reduce((a,b)=>a+b.price*b.qty,0)}
+function cartTotal(){return posPeso(posSubtotalCents(cart))}
 function paymentFields(){
   const sale=computeSale();
   const isCash=saleDraft.payment==='Cash';
-  const tendered=Number(saleDraft.tendered||0);
-  const change=isCash?Math.max(0,tendered-sale.total):0;
+  const changeText=posChangeLabel(saleDraft.tendered,sale);
   return `<div class="payment-panel">
     <div class="field"><label>Payment method</label><select id="payMethod" onchange="changePaymentMethod(this.value)">${['Cash','GCash','Maya','Bank Transfer','Other'].map(m=>`<option ${saleDraft.payment===m?'selected':''}>${m}</option>`).join('')}</select></div>
     ${isCash?`<div class="field"><label>Amount tendered</label><input id="amountTendered" type="number" min="0" step="0.01" inputmode="decimal" value="${esc(saleDraft.tendered)}" placeholder="0.00" oninput="updateChangePreview(this.value)"></div>
-    <div class="cash-change-box"><span>Change</span><strong id="changePreview">${money(change)}</strong></div>`:`<div class="cash-change-box noncash"><span>Amount due</span><strong>${money(sale.total)}</strong></div>`}
+    <div class="cash-change-box"><span>Change</span><strong id="changePreview">${changeText}</strong></div>`:`<div class="cash-change-box noncash"><span>Amount due</span><strong>${sale.error?"—":money(sale.total)}</strong></div>`}
     <div class="field full"><label>Official BIR invoice no. <span class="muted">(optional)</span></label><input id="officialInvoiceRef" value="${esc(saleDraft.officialInvoiceRef||'')}" placeholder="Enter the separately issued official invoice number" oninput="saleDraft.officialInvoiceRef=this.value"></div>
   </div>`;
 }
@@ -1530,6 +1598,8 @@ function cashierHandoffPanel(){
 window.loadConsultationCharges=function(encounterId){
   if(pharmacyCheckoutChecking)return;if(cart.length&&!confirm('Replace the current cart with this pending charge?'))return;
   const r=(db.cashierQueue||[]).find(x=>String(x.encounterId||x.encounter_local_id)===String(encounterId));if(!r||r.status!=='Pending')return alert('Pending cashier handoff not found. Refresh and try again.');
+  const savedItems=r.labItems||r.lab_items||[];
+  try{for(const item of savedItems.filter(x=>x.packageId))posCents(item.price,'Saved package line price');}catch(e){return alert('Package charge has a missing or invalid saved price. Refresh Charges. If it persists, contact admin before taking payment.');}
   saleDraft.entity='clinic';saleDraft.patientId=r.patientId||r.patient_local_id||'';saleDraft.buyerName=r.patientName||r.patient_name||patientName(saleDraft.patientId);saleDraft.sourceEncounterId=encounterId;saleDraft.handoffVersion=r.rowVersion;saleDraft.tendered='';cart=[];
   const pf=Number(r.pfAmount??r.pf_amount??0);if(pf>0){const svc=activeServices().find(s=>s.type==='Consultation');cart.push({kind:'Consultation',refId:svc?.id||`PF-${encounterId}`,name:`Professional Fee — ${r.doctorName||r.doctor_name||'Physician'}`,qty:1,price:pf,taxClass:svc?.taxClass||'Unclassified'});}
   const labs=r.labItems||r.lab_items||[];for(const item of labs){const svc=db.services.find(s=>String(s.id)===String(item.id));cart.push({kind:item.kind==='Radiology'?'Radiology':'Laboratory',refId:item.id||svc?.id||`LAB-${Date.now()}`,name:item.name||svc?.name||'Laboratory Service',qty:1,price:Number(item.price??svc?.price??0),taxClass:item.taxClass||svc?.taxClass||'Unclassified',...(item.packageId?{packageId:item.packageId,packageName:item.packageName,packageTotal:item.packageTotal,packageRevision:item.packageRevision,regularPrice:item.regularPrice}:{})});}
@@ -1663,7 +1733,7 @@ window.changeSalePatient=function(value){
 };
 window.changePaymentMethod=function(value){captureSaleDraft();saleDraft.payment=value;if(value!=='Cash')saleDraft.tendered='';renderPOS()};
 window.changeDiscountType=function(value){captureSaleDraft();saleDraft.discountType=value;if(value==='Senior Citizen'||value==='PWD'){if(!Number(saleDraft.discountPercent))saleDraft.discountPercent='20'}else if(value==='None'){saleDraft.discountPercent='0';saleDraft.discountId=''}renderPOS()};
-window.updateChangePreview=function(value){saleDraft.tendered=value;const el=document.getElementById('changePreview');if(el)el.textContent=money(Math.max(0,Number(value||0)-computeSale().total))};
+window.updateChangePreview=function(value){saleDraft.tendered=value;const el=document.getElementById('changePreview');if(el)el.textContent=posChangeLabel(value,computeSale())};
 window.addService=function(id){if(!can('checkout'))return;if(saleDraft.sourceEncounterId)return alert('Complete the consultation charge separately. Add other services in a new transaction.');captureSaleDraft();if(currentSaleEntity()!=='clinic')return alert('Switch to Clinic / Lab billing first.');const s=activeServices().find(x=>x.id===id);if(!s)return alert('Service no longer available. Refresh the catalog.');if(['Laboratory','Diagnostic','Radiology'].includes(s.type)&&saleDraft.patientId&&(db.cashierQueue||[]).some(q=>q.patientId===saleDraft.patientId&&q.billingInstruction==='Electronic diagnostic request'&&(q.labItems||[]).some(x=>x.id===id))&&!confirm('This patient has an electronic request for this service. Use Load Charges for that request; continue manually only for a separate service not already billed.'))return;addCartLine({kind:s.type,refId:s.id,name:s.name,qty:1,price:s.price,taxClass:s.taxClass||'Unclassified',catalogSelection:true});renderPOS()};
 window.addMedicine=function(id){if(!can('checkout'))return false;if(currentSaleEntity()!=='pharmacy')return false;const m=db.inventory.find(x=>x.id===id);if(!m)return false;const inCart=cart.filter(x=>x.kind==='Pharmacy'&&x.refId===id).reduce((n,x)=>n+Number(x.qty||0),0);if(!(Number(m.qty)>inCart)||(m.expiry&&daysUntil(m.expiry)<0))return false;if(m.sell===null||m.sell===undefined||m.sell===''||!Number.isFinite(Number(m.sell))||Number(m.sell)<0)return false;captureSaleDraft();addCartLine({kind:'Pharmacy',refId:m.id,name:pharmacyProductName(m),qty:1,price:Number(m.sell),taxClass:m.taxClass||'Unclassified'});resetPharmacyPosCatalog();renderPOS();return true};
 function addCartLine(line){const existing=cart.find(x=>x.kind===line.kind&&x.refId===line.refId);if(existing)existing.qty+=1;else cart.push(line)}
@@ -1672,6 +1742,7 @@ window.removeCartItem=function(idx){if(!can('checkout'))return;if(saleDraft.sour
 window.clearCart=function(){if(!can('checkout'))return;captureSaleDraft();cart=[];saleDraft.tendered='';saleDraft.sourceEncounterId='';renderPOS()};
 function saleSummary(){
   const x=computeSale();
+  if(x.error)return `<div class="notice amber" style="margin-top:14px">${esc(x.error)} Check the cart or reload the pending charge.</div>`;
   return `<div class="summary-box" style="margin-top:14px"><div class="summary-row"><span>Subtotal</span><strong>${money(x.subtotal)}</strong></div>${x.discountAmount?`<div class="summary-row"><span>${esc(saleDraft.discountType)} discount (${Number(saleDraft.discountPercent||0)}%)</span><strong>− ${money(x.discountAmount)}</strong></div>`:''}<div class="summary-row total"><span>Total Amount Due</span><span>${money(x.total)}</span></div></div>`;
 }
 let pharmacyCheckoutChecking=false;
@@ -1693,14 +1764,21 @@ window.checkout=async function(){
   if(entity==='clinic'&&cart.some(x=>x.kind==='Pharmacy'))return alert('Pharmacy is a separate entity. Remove pharmacy products and record a separate pharmacy transaction.');
   if(entity==='pharmacy'&&cart.some(x=>x.kind!=='Pharmacy'))return alert('Pharmacy is a separate entity. Remove clinic/diagnostic services and record a separate clinic transaction.');
   const sale=computeSale();
+  if(sale.error)return alert(sale.error);
+  // Validate the saved package total against its immutable allocated line amounts.
+  // Do not apply package savings again or replace prices with current catalog prices.
+  try{posValidatePackageCharges(cart,saleDraft.sourceEncounterId);}
+  catch(e){return alert(e.message||'Refresh pending charges and load the original package.');}
   if((saleDraft.discountType==='Senior Citizen'||saleDraft.discountType==='PWD')&&!String(saleDraft.discountId||'').trim()){if(!confirm(`${saleDraft.discountType} discount selected without an ID/reference. Continue?`))return}
-  const isCash=saleDraft.payment==='Cash';const tendered=isCash?Number(saleDraft.tendered||0):sale.total;
-  if(isCash&&tendered<sale.total)return alert(`Amount tendered is ${money(tendered)}. Please enter at least ${money(sale.total)}.`);
-  const change=isCash?Math.max(0,tendered-sale.total):0;
+  const isCash=saleDraft.payment==='Cash';let tendered=sale.total,change=0;
+  if(isCash){
+    try{const cash=posCashAmounts(saleDraft.tendered,sale.total);if(!cash.sufficient)return alert(`Amount tendered is ${money(cash.tendered)}. Please enter at least ${money(sale.total)}.`);({tendered,change}=cash);}
+    catch(e){return alert(e.message||'Invalid cash amount.');}
+  }
   const items=structuredClone(cart).map(x=>({...x,taxClass:x.taxClass||sourceTaxClass(x)}));
   if(!window.ACCUBackend?.configured)for(const line of items.filter(x=>x.kind==='Pharmacy'))db.inventory.find(i=>i.id===line.refId).qty-=line.qty;
   const id='TXN-'+newUuid();
-  const sourceEncounterId=saleDraft.sourceEncounterId||'';const txn={id,uuid:newUuid(),entity,date:new Intl.DateTimeFormat('en-CA',{timeZone:'Asia/Manila',year:'numeric',month:'2-digit',day:'2-digit'}).format(new Date()),time:new Date().toLocaleTimeString('en-PH',{timeZone:'Asia/Manila',hour:'2-digit',minute:'2-digit'}),patientId:saleDraft.patientId||null,buyerName:saleDraft.buyerName||patientName(saleDraft.patientId),discountType:saleDraft.discountType||'None',discountId:saleDraft.discountId||'',discountPercent:Number(saleDraft.discountPercent||0),subtotal:sale.subtotal,discountAmount:sale.discountAmount,payment:saleDraft.payment,total:sale.total,tendered,change,operator:currentStaffName(),operatorRole:activeRole,operatorUserId:currentStaffUserId(),items,officialInvoiceRef:String(saleDraft.officialInvoiceRef||'').trim(),documentType:'INTERNAL_TRANSACTION_RECORD',sourceEncounterId};
+  const sourceEncounterId=saleDraft.sourceEncounterId||'';const txn={id,uuid:newUuid(),entity,date:new Intl.DateTimeFormat('en-CA',{timeZone:'Asia/Manila',year:'numeric',month:'2-digit',day:'2-digit'}).format(new Date()),time:new Date().toLocaleTimeString('en-PH',{timeZone:'Asia/Manila',hour:'2-digit',minute:'2-digit'}),patientId:saleDraft.patientId||null,buyerName:saleDraft.buyerName||patientName(saleDraft.patientId),discountType:saleDraft.discountType||'None',discountId:saleDraft.discountId||'',discountPercent:sale.discountPercent,subtotal:sale.subtotal,discountAmount:sale.discountAmount,payment:saleDraft.payment,total:sale.total,tendered,change,operator:currentStaffName(),operatorRole:activeRole,operatorUserId:currentStaffUserId(),items,officialInvoiceRef:String(saleDraft.officialInvoiceRef||'').trim(),documentType:'INTERNAL_TRANSACTION_RECORD',sourceEncounterId};
   if(sourceEncounterId&&window.ACCUBackend?.configured){
     pharmacyCheckoutChecking=true;try{Object.assign(txn,await window.ACCUBackend.payCashierHandoff(txn,saleDraft.handoffVersion));}catch(e){return alert(e.message||'Payment not saved. Refresh pending charges and try again.');}finally{pharmacyCheckoutChecking=false;}
   }
