@@ -1,15 +1,42 @@
-# ACCU v24 — Walk-in Diagnostics + Radiology report verification
+# ACCU v25 — Clean clinical print forms
+
+**Format-only update to v24. No new migration or changes to patient, inventory, billing, diagnostic or staff data.**
+
+## If v24 is already installed
+Replace only these three files in the existing GitHub repository in one commit:
+- app.js
+- index.html
+- service-worker.js
+
+Suggested commit message: `Polish clinical forms and simplify prescription print layout`.
+
+Keep backend.js, custom config, CSS, logo, barcode scripts, and other assets. After deployment, close/reopen the clinic PWA or refresh all staff devices to load cache v25.0. No need to rerun migration 23. 
+
+If v24 has **not** been installed, follow the v24 prerequisites and migration 23 steps below, then deploy all required frontend files from this v25 ZIP instead of v24.
+
+## What's changed
+- ACCU letterhead with actual logo, name, contact details and saved address (fallback: Doña Brigida, Tolosa, Leyte). Large centered uppercase document titles below the letterhead.
+- Clean handwritten Rx pad with a large ℞ and room for writing. Saved electronic Rx uses concise medicine/quantity/Sig text and actual patient directions. Blank forms and encoded prescriptions retain patient identity, physician identity/license and manual signature fields.
+- Medical certificate, referral, patient instructions, fit-to-work/school clearance, and diagnostic forms use consistent professional print formatting. Physician-facing procedural guidance stays in the screen preview and does not print; actual patient directions and necessary clinical/document status labels remain.
+- In-app diagnostic request checklists still use the current active service catalog; no prices or demo tests are printed on blank clinical requests.
+- Standalone A4 and short bond PDFs each have seven separately printable pages. Their diagnostic sheets have writable lines because the actual active catalog is not available offline; use Print Request Checklist in ACCU for the current service list.
+- Verify one dummy patient form and saved prescription in the browser's print preview, both paper sizes, the actual logo and saved contact/address, and correct printer margins. Use portrait and disable browser headers/footers. No automatic digital signatures or changes to clinical verification.
+- Local syntax/fixture tests and standalone PDF page checks performed; live browser print and live Supabase remain untested by this patch.
+
+---
+
+# Previous v24 installation reference
 Cumulative frontend from corrected v23.3 (Doña Brigida, Tolosa, Leyte, clinical print forms and Rx). No inventory, patient records, services, payments or staff accounts are cleared by migration 23.
 
 ## 1. Install SQL first (Supabase)
-**Back up securely and test in a staging copy.** Close all staff tabs/PWAs before migration and reopen only after the v24 deployment. Old clients cannot safely write Lab/Radiology orders afterward because the new migration disables direct diagnostic writes and the old walk-in/package RPC.
+**Back up securely and test in a staging copy.** Close all staff tabs/PWAs before migration and reopen only after the v25 deployment. Old clients cannot safely write Lab/Radiology orders afterward because the new migration disables direct diagnostic writes and the old walk-in/package RPC.
 1. SQL Editor → **new blank query**. Run the entire `supabase/00_check_prerequisites.sql` (read-only). 10–22 must be OK, and 23 may be MISSING.
 2. If 21 or 22 are missing, follow the v23 install guide in order: first `21_diagnostic_packages.sql` (only if 21 is missing), then `22_clinical_prescriptions.sql` (only if 22 is missing). For missing 10–20, stop and apply the specific prerequisite from the earlier corrected patches; do not rerun older migrations on an upgraded installation.
 3. In a **separate NEW blank query**, paste ALL of `supabase/23_walkin_diagnostics_radiology_review.sql` from its first comment through the final SELECT. Run once. If error, stop and send the complete error. Do not paste inside a previous SQL function or run part of the file.
 4. Rerun the checker: 23 must show OK. Never remove permission checks to get past a migration error. Presence checks do not prove live behavior.
 
 ## 2. GitHub / Vercel
-If updated to v23.3 already, replace `app.js`, `backend.js`, `index.html`, and `service-worker.js` in one commit. If coming from an older version, follow v23 install steps and replace all six included frontend files (also splash-loader.js and splash-loader.css). Keep custom config, CSS, ACCU logo, icons, sounds, barcode/receipt scripts, store pages and other assets. Do not redeploy old V23 code after applying 23. Ensure all devices receive cache v24.0 (sign out, close/reopen; hard refresh if needed). Do not run go-live reset as part of installation.
+If updated to v23.3 already, replace `app.js`, `backend.js`, `index.html`, and `service-worker.js` in one commit. If coming from an older version, follow v23 install steps and replace all six included frontend files (also splash-loader.js and splash-loader.css). Keep custom config, CSS, ACCU logo, icons, sounds, barcode/receipt scripts, store pages and other assets. Do not redeploy old V23 code after applying 23. Ensure all devices receive cache v25.0 (sign out, close/reopen; hard refresh if needed). Do not run go-live reset as part of installation.
 
 ## New: Diagnostics Only — Walk-in
 Receptionist dashboard → Register patient (if not existing) or search existing MRN → **Diagnostics Only — Walk-in**.
