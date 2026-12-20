@@ -914,7 +914,7 @@ function packageNames(items=[]){return [...new Set(items.map(x=>x.packageName).f
 function packageLabel(items=[]){const names=packageNames(items);return names.length?' · Package: '+names.join(', '):'';}
 function packageChargeSummary(items=[]){const groups=new Map();for(const item of items){if(!item.packageId)continue;const prior=groups.get(item.packageId)||{name:item.packageName,amount:0};prior.amount+=Number(item.price||0)*Number(item.qty||1);groups.set(item.packageId,prior);}return groups.size?`<div class="summary-box" style="margin:8px 0"><strong>Package totals (included in line items)</strong>${[...groups.values()].map(p=>`<div class="summary-row"><span>${esc(p.name)}</span><strong>${money(p.amount)}</strong></div>`).join('')}</div>`:'';}
 
-async function reloadPackageCatalog(){const [services,packages]=await Promise.all([window.ACCUBackend.loadServiceCatalog(),window.ACCUBackend.loadDiagnosticPackages()]);db.services=services;diagnosticPackages=packages;return packages;}
+async function reloadPackageCatalog(){const uid=currentStaffUserId(),role=activeRole;const [services,packages]=await Promise.all([window.ACCUBackend.loadServiceCatalog(),window.ACCUBackend.loadDiagnosticPackages()]);if(uid!==currentStaffUserId()||role!==activeRole)throw new Error('Session changed. Reopen the catalog.');db.services=services;diagnosticPackages=packages;return packages;}
 window.openPackageManager=async function(){
   if(activeRole!=='Administrator')return;
   modal('Diagnostic Packages / Combos','<div class="empty">Loading catalog…</div>',null,'Close');
@@ -950,24 +950,39 @@ window.deactivateDiagnosticPackage=async function(id){
   const row=diagnosticPackages.find(x=>x.id===id&&x.active);if(!row||!confirm('Deactivate '+row.name+' for new requests? Saved requests and bills remain unchanged.'))return;
   try{const saved=await window.ACCUBackend.saveDiagnosticPackage(row,{name:row.name,mode:row.pricing_mode,price:row.fixed_price,members:[],active:false});diagnosticPackages=diagnosticPackages.filter(x=>x.id!==id).concat(saved);renderPackageManager();}catch(e){alert(e.message||'Unable to deactivate package.');}
 };
-window.openWalkInPackage=async function(requestedDepartment=''){
+window.openWalkInPackage=async function(requestedDepartment='',selectedPackageId='',selectedPatientId=''){
   const role=activeRole,uid=currentStaffUserId();
   if(!['Administrator','Cashier','Receptionist','Medical Technologist','Radiologic Technologist'].includes(role))return;
+  if(selectedPackageId&&(!['Administrator','Cashier'].includes(role)||activeView!=='pos'||currentSaleEntity()!=='clinic'||cart.length||saleDraft.sourceEncounterId))return alert('Finish or clear the current transaction first.');
   if(!db.patients.length)return alert('Register the patient before encoding a diagnostic request.');
   modal('Walk-in Diagnostics Only','<div class="empty">Loading active services…</div>',null,'Close');const gate=document.querySelector('#modalRoot .modal');
   try{await reloadPackageCatalog();if(uid!==currentStaffUserId()||role!==activeRole||gate!==document.querySelector('#modalRoot .modal'))return;
     const department=role==='Medical Technologist'?'Laboratory':role==='Radiologic Technologist'?'Radiology':['Laboratory','Radiology'].includes(requestedDepartment)?requestedDepartment:'',services=activeServices().filter(s=>['Laboratory','Diagnostic','Radiology'].includes(s.type)&&(!department||(department==='Radiology'?s.type==='Radiology':s.type!=='Radiology'))),packages=packageChoices(services,diagnosticPackages,department).map(x=>x.pkg);
     if(!services.length){modal('Walk-in Diagnostics Only','No active services in this department. Ask Admin to configure the service catalog.',null,'Close');return;}
-    modal('Walk-in Diagnostics Only',`<div class="notice blue">No consultation required for this separate authorized written request. Do not re-encode an existing electronic or paid request. One pending charge goes to Cashier and each relevant department is notified.</div><div class="form-grid">${patientSelect('pkgPatient')}${field('Request date','pkgDate','date',today())}${field('Requesting clinician (as written)','pkgDoctor')}${field('Unique paper request reference','pkgReference')}<div class="field full"><small>If the original has no reference, assign a unique clinic reference and write it on the original before encoding.</small><label>Indication / instructions copied from the request (optional)</label><textarea id="pkgIndication" maxlength="4000"></textarea></div></div>${diagnosticChecklist(services)}${packages.length?packageChecklist(services,packages,department):''}<div id="pkgRequestSummary" class="summary-box" style="margin-top:10px"></div><label style="display:flex;gap:8px;margin-top:12px"><input type="checkbox" id="pkgPaperConfirmed" style="width:auto;min-height:0"> I checked the original authorized request and confirmed it has not already been encoded.</label>`,async()=>{
+    if(selectedPackageId&&!packages.some(p=>String(p.id)===String(selectedPackageId))){
+      if(activeView==='pos')window.refreshCashierPackages?.(true);
+      modal('Package unavailable','This package is no longer active or has an unavailable test. Refresh Packages and select another package.',null,'Close');return;
+    }
+
+    modal('Walk-in Diagnostics Only',`<div class="notice blue">No consultation required for this separate authorized written request. Do not re-encode an existing electronic or paid request. One pending charge goes to Cashier and each relevant department is notified.</div><div class="form-grid">${patientSelect('pkgPatient',selectedPatientId)}${field('Request date','pkgDate','date',today())}${field('Requesting clinician (as written)','pkgDoctor')}${field('Unique paper request reference','pkgReference')}<div class="field full"><small>If the original has no reference, assign a unique clinic reference and write it on the original before encoding.</small><label>Indication / instructions copied from the request (optional)</label><textarea id="pkgIndication" maxlength="4000"></textarea></div></div>${diagnosticChecklist(services)}${packages.length?packageChecklist(services,packages,department):''}<div id="pkgRequestSummary" class="summary-box" style="margin-top:10px"></div><label style="display:flex;gap:8px;margin-top:12px"><input type="checkbox" id="pkgPaperConfirmed" style="width:auto;min-height:0"> I checked the original authorized request and confirmed it has not already been encoded.</label>`,async()=>{
       const root=document.getElementById('modalRoot'),btn=document.getElementById('modalSave'),picked=selectedDiagnosticSelection(root,services,packages);
       try{validateDiagnosticSelection(picked);if(!picked.items.length||!v('pkgPatient')||!v('pkgDate')||!v('pkgDoctor').trim()||!v('pkgReference').trim()||!root.querySelector('#pkgPaperConfirmed').checked)throw new Error('Choose tests or a package, patient, date, clinician and unique reference; confirm the authorized request.');}
       catch(e){return alert(e.message);}
       if(btn.disabled)return;btn.disabled=true;try{const result=await window.ACCUBackend.createPackageHandoff(v('pkgPatient'),picked.selection,v('pkgDoctor').trim(),v('pkgReference').trim(),v('pkgDate'),v('pkgIndication'),root.querySelector('#pkgPaperConfirmed').checked);if(uid!==currentStaffUserId()||role!==activeRole)return;
       for(const [order,rows] of [[result.newLabOrder,db.labOrders],[result.newRadiologyOrder,db.radiologyOrders]])if(order&&(role==='Administrator'||(rows===db.labOrders&&canView('laboratory'))||(rows===db.radiologyOrders&&canView('radiology')))&&!rows.some(o=>o.id===order.id))rows.unshift(order);
-      if(['Administrator','Cashier','Receptionist'].includes(role))await refreshCashierQueue();if(uid!==currentStaffUserId()||role!==activeRole)return;renderAll();if(btn.isConnected)closeModal();if(role==='Cashier'||role==='Administrator'&&activeView==='pos')loadConsultationCharges(result.handoffId);else alert('Diagnostic request saved. Cashier has one pending charge; department worklists have been notified.');}
+      if(['Administrator','Cashier','Receptionist'].includes(role))await refreshCashierQueue();if(uid!==currentStaffUserId()||role!==activeRole)return;renderAll();if(btn.isConnected)closeModal();if(['Cashier','Administrator'].includes(role)&&activeView==='pos'&&currentSaleEntity()==='clinic'){
+        const exists=(db.cashierQueue||[]).some(q=>String(q.encounterId||q.encounter_local_id)===String(result.handoffId)&&q.status==='Pending');
+        if(exists)loadConsultationCharges(result.handoffId);
+        else alert('Request saved ('+result.handoffId+'). Refresh Charges and load the pending charge. Do not encode it again.');
+      }else alert('Diagnostic request saved. Cashier has one pending charge; department worklists have been updated.');}
       catch(e){alert(e.message||'Unable to encode request. Refresh pending worklists before retrying.');}finally{if(btn.isConnected)btn.disabled=false;}
-    },'Send Request to Cashier');
-    const root=document.getElementById('modalRoot');const update=()=>{const picked=selectedDiagnosticSelection(root,services,packages);root.querySelector('#pkgRequestSummary').textContent=picked.dupes.length?'Duplicate tests: '+picked.dupes.join(', '):`${picked.items.length} tests · ${money(picked.amount)} total`;};root.querySelector('.modal')?.addEventListener('change',update);update();
+    },['Cashier','Administrator'].includes(role)&&activeView==='pos'?'Save & Load Charges':'Send Request to Cashier');
+    const root=document.getElementById('modalRoot');
+    if(selectedPackageId){
+      const checked=[...root.querySelectorAll('.diagnosticPackageChoice')].find(x=>String(x.value)===String(selectedPackageId));if(checked)checked.checked=true;
+      root.querySelector('#packageChecklist')?.scrollIntoView?.({block:'nearest'});
+    }
+    const update=()=>{const picked=selectedDiagnosticSelection(root,services,packages);root.querySelector('#pkgRequestSummary').textContent=picked.dupes.length?'Duplicate tests: '+picked.dupes.join(', '):`${picked.items.length} tests · ${money(picked.amount)} total`;};root.querySelector('.modal')?.addEventListener('change',update);update();
   }catch(e){if(gate===document.querySelector('#modalRoot .modal'))modal('Walk-in Diagnostics Only',esc(e.message||'Unable to refresh diagnostic catalog. Check migration 23.'),null,'Close');}
 };
 function physicianRequestFields(services,packages=[]){
@@ -1466,6 +1481,61 @@ window.selectPharmacyPosProduct=function(id){
   window.accuPharmacySelectProduct(id);
 };
 window.filterCashierServices=function(q){const root=document.getElementById('cashierServiceCatalog');if(!root)return;let matches=0;for(const btn of root.querySelectorAll('[data-cashier-service]')){const show=btn.dataset.cashierService.toLowerCase().includes(String(q||'').trim().toLowerCase());btn.hidden=!show;btn.style.display=show?'':'none';if(show)matches++;}document.getElementById('cashierServiceEmpty').hidden=matches!==0;};
+// Cashier package catalog. Read only, session scoped, independently refreshed.
+// All billing still runs through the linked diagnostic request / cashier handoff RPCs.
+let cashierPackageState={key:'',status:'idle',rows:[],loadedAt:0,search:'',error:''};
+let cashierPackageRequest=0;
+function canBrowseCashierPackages(){return ['Administrator','Cashier'].includes(activeRole)&&canView('pos')&&currentSaleEntity()==='clinic';}
+function cashierPackageSessionKey(){return currentStaffUserId()?String(currentStaffUserId())+'|'+activeRole:'';}
+function cashierPackageCatalogState(){
+  const key=cashierPackageSessionKey();
+  if(cashierPackageState.key!==key){cashierPackageRequest++;cashierPackageState={key,status:'idle',rows:[],loadedAt:0,search:'',error:''};}
+  return cashierPackageState;
+}
+function cashierPackageRowsMarkup(){
+  const s=cashierPackageCatalogState();
+  if(!window.ACCUBackend?.configured||!s.key)return '<p class="muted">Sign in to the live clinic database to load packages.</p>';
+  if(s.status==='idle'||s.status==='loading')return '<p class="muted">Loading diagnostic packages…</p>';
+  if(s.status==='error')return '<p class="notice amber">Unable to load packages. Use Refresh Packages to retry. '+esc(s.error)+'</p>';
+  if(!s.rows.length)return '<p class="muted">No available packages. Admin can configure active packages in Services Offered.</p>';
+  const terms=s.search.trim().toLowerCase().split(/\s+/).filter(Boolean);
+  const rows=s.rows.filter(({pkg,info})=>terms.every(t=>[pkg.name,...info.members.map(x=>x.name),...info.members.map(x=>x.type)].join(' ').toLowerCase().includes(t)));
+  if(!rows.length)return '<p class="muted">No matching packages.</p>';
+  return '<div class="catalog">'+rows.map(({pkg,info})=>`<button type="button" class="catalog-item" onclick="selectCashierPackage(this.dataset.packageId)" data-package-id="${esc(pkg.id)}"><strong>${esc(pkg.name)}</strong><span>${money(info.price)} · ${info.members.length} tests${pkg.pricing_mode==='Fixed'?' · Fixed package price':''}</span><small style="display:block;white-space:normal">${info.members.map(x=>esc(x.name)).join(', ')}</small><span>Choose package</span></button>`).join('')+'</div>';
+}
+function cashierPackagePanel(){
+  if(!canBrowseCashierPackages())return '';
+  const s=cashierPackageCatalogState();
+  return `<div class="card" style="margin-bottom:14px"><div class="section-head"><h2>Diagnostic Packages / Combos · A–Z</h2><button type="button" class="secondary" onclick="refreshCashierPackages(true)">Refresh Packages</button></div><div class="field"><label for="cashierPackageSearch">Search packages</label><input type="search" id="cashierPackageSearch" placeholder="Search by package or included test" value="${esc(s.search)}" oninput="filterCashierPackages(this.value)"></div><div id="cashierPackageCatalog" aria-live="polite">${cashierPackageRowsMarkup()}</div><small class="muted">For a new authorized request, choose a package. If already encoded by Reception or Physician, use Load Charges above instead.</small></div>`;
+}
+function redrawCashierPackageRows(){const el=document.getElementById('cashierPackageCatalog');if(el&&activeView==='pos'&&canBrowseCashierPackages())el.innerHTML=cashierPackageRowsMarkup();}
+window.filterCashierPackages=function(q){if(!canBrowseCashierPackages())return;cashierPackageCatalogState().search=String(q||'');redrawCashierPackageRows();};
+window.refreshCashierPackages=async function(force=false){
+  if(activeView!=='pos'||!canBrowseCashierPackages()||!window.ACCUBackend?.configured)return;
+  const s=cashierPackageCatalogState(),key=s.key;
+  if(!key||s.status==='loading'||(!force&&(s.status==='error'||(s.status==='ready'&&Date.now()-s.loadedAt<60000))))return;
+  const request=++cashierPackageRequest;
+  s.status='loading';s.rows=[];s.error='';redrawCashierPackageRows();
+  try{
+    const [services,packages]=await Promise.all([window.ACCUBackend.loadServiceCatalog(),window.ACCUBackend.loadDiagnosticPackages()]);
+    if(request!==cashierPackageRequest||key!==cashierPackageSessionKey())return;
+    s.rows=packageChoices(services.filter(x=>!x.archivedAt),packages);
+    s.status='ready';s.loadedAt=Date.now();
+  }catch(e){
+    if(request!==cashierPackageRequest||key!==cashierPackageSessionKey())return;
+    s.status='error';s.error=String(e?.message||'Refresh catalog failed');s.rows=[];
+  }
+  redrawCashierPackageRows();
+};
+window.selectCashierPackage=function(id){
+  if(activeView!=='pos'||!canBrowseCashierPackages()||!can('checkout')||pharmacyCheckoutChecking)return;
+  const state=cashierPackageCatalogState();
+  if(state.status!=='ready'||!state.rows.some(x=>String(x.pkg.id)===String(id)))return alert('Package not available. Refresh Packages and try again.');
+  captureSaleDraft();
+  if(cart.length||saleDraft.sourceEncounterId)return alert('Finish or clear the existing transaction before creating a new diagnostic request. For an existing request, use Load Charges.');
+  return window.openWalkInPackage('',String(id),saleDraft.patientId||'');
+};
+
 function renderPOS(){
   if(!canView('pos'))return;
   const entity=currentSaleEntity();
@@ -1476,7 +1546,8 @@ function renderPOS(){
   const serviceCard=services.length?`<div class="card"><div class="section-head"><h2>Clinic & Diagnostic Services · A–Z</h2><button class="secondary" onclick="openWalkInPackage()">+ Walk-in Diagnostics</button></div><div class="field"><label for="cashierServiceSearch">Search services</label><input id="cashierServiceSearch" type="search" placeholder="Search by service, department or category" oninput="filterCashierServices(this.value)"></div><div id="cashierServiceCatalog" class="catalog">${sortedDiagnosticServices(services).map(s=>`<button class="catalog-item" data-cashier-service="${esc([s.name,s.type,diagnosticCategory(s)].join(' '))}" onclick="addService(${esc(JSON.stringify(String(s.id)))})"><strong>${esc(s.name)}</strong><span>${esc(s.type)} · ${money(s.price)}</span></button>`).join('')}</div><p id="cashierServiceEmpty" class="muted" hidden>No matching services.</p></div>`:'';
   const medicineCard=entity==='pharmacy'?`<div class="card"><div class="section-head"><div><h2>Pharmacy Products</h2><span>Scan or search to start</span></div></div><div class="field"><label for="pharmacyPosSearch">Manual product search</label><input id="pharmacyPosSearch" class="search-input" value="${esc(medicinePosSearch)}" placeholder="Search generic, brand, strength, SKU or barcode…" autocomplete="off" oninput="setMedicinePosSearch(this.value)"></div><div class="inline-actions" style="margin-bottom:10px"><button type="button" class="secondary" id="pharmacyPosBrowse" aria-controls="pharmacyPosCatalog" aria-expanded="${pharmacyPosBrowse}" onclick="togglePharmacyPosBrowse()">${pharmacyPosBrowse?'Hide products':'Browse all products'}</button></div><div id="pharmacyPosCatalog">${pharmacyPosCatalogMarkup()}</div></div>`:'';
   const entityNotice=entity==='pharmacy'?`<div class="notice blue"><strong>Pharmacy transaction.</strong> Pharmacy products are recorded separately from clinic and diagnostic services.</div>`:`<div class="notice blue"><strong>Clinic / diagnostic transaction.</strong> Pharmacy products are recorded separately.</div>`;
-  document.getElementById('pos').innerHTML=`${entitySelector}${entityNotice}${cashierHandoffPanel()}<div class="pos-layout"><div>${serviceCard}${medicineCard}</div><div class="card"><div class="section-head"><div><h2>${entityLabel(entity)} Transaction</h2></div><button class="ghost" onclick="clearCart()">Clear</button></div><div class="field"><label>Patient / Buyer</label><select id="salePatient" onchange="changeSalePatient(this.value)"><option value="">Walk-in</option>${db.patients.map(p=>`<option value="${p.id}" ${saleDraft.patientId===p.id?'selected':''}>${esc(p.name)} (${p.id})</option>`).join('')}</select></div>${buyerAndDiscountFields()}${packageChargeSummary(cart)}<div id="cartLines">${cart.length?cart.map((x,idx)=>`<div class="cart-line"><div><strong>${esc(x.name)}</strong><br><span class="muted">${esc(x.kind)}${x.packageName?" · "+esc(x.packageName):""}</span></div><input type="number" min="1" value="${x.qty}" onchange="updateCartQty(${idx},this.value)"><div>${money(x.price*x.qty)}</div><button class="close-x" onclick="removeCartItem(${idx})">×</button></div>`).join(''):'<div class="empty">Add items to this transaction.</div>'}</div>${saleSummary()}${paymentFields()}<button class="primary checkout-btn" onclick="checkout()" ${cart.length?'':'disabled'}>Complete Transaction</button><p class="transaction-disclaimer">Internal record only. The official BIR invoice, when applicable, is issued separately by ACCU.</p></div></div>`;
+  document.getElementById('pos').innerHTML=`${entitySelector}${entityNotice}${cashierHandoffPanel()}<div class="pos-layout"><div>${cashierPackagePanel()}${serviceCard}${medicineCard}</div><div class="card"><div class="section-head"><div><h2>${entityLabel(entity)} Transaction</h2></div><button class="ghost" onclick="clearCart()">Clear</button></div><div class="field"><label>Patient / Buyer</label><select id="salePatient" onchange="changeSalePatient(this.value)"><option value="">Walk-in</option>${db.patients.map(p=>`<option value="${p.id}" ${saleDraft.patientId===p.id?'selected':''}>${esc(p.name)} (${p.id})</option>`).join('')}</select></div>${buyerAndDiscountFields()}${packageChargeSummary(cart)}<div id="cartLines">${cart.length?cart.map((x,idx)=>`<div class="cart-line"><div><strong>${esc(x.name)}</strong><br><span class="muted">${esc(x.kind)}${x.packageName?" · "+esc(x.packageName):""}</span></div><input type="number" min="1" value="${x.qty}" onchange="updateCartQty(${idx},this.value)"><div>${money(x.price*x.qty)}</div><button class="close-x" onclick="removeCartItem(${idx})">×</button></div>`).join(''):'<div class="empty">Add items to this transaction.</div>'}</div>${saleSummary()}${paymentFields()}<button class="primary checkout-btn" onclick="checkout()" ${cart.length?'':'disabled'}>Complete Transaction</button><p class="transaction-disclaimer">Internal record only. The official BIR invoice, when applicable, is issued separately by ACCU.</p></div></div>`;
+  if(activeView==='pos'&&canBrowseCashierPackages())window.refreshCashierPackages();
 }
 window.changeSaleEntity=function(entity){if(!['Administrator','Cashier'].includes(activeRole))return;captureSaleDraft();if(saleDraft.entity!==entity&&cart.length&&!confirm('Changing billing entity will clear the current cart. Continue?'))return;saleDraft.entity=entity;cart=[];saleDraft.tendered='';saleDraft.sourceEncounterId='';resetPharmacyPosCatalog();renderPOS()};
 window.setMedicinePosSearch=function(value){if(currentSaleEntity()!=='pharmacy')return;medicinePosSearch=String(value||'');pharmacyPosPage=0;refreshPharmacyPosCatalog()};
