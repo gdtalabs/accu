@@ -1,6 +1,6 @@
-const CACHE_NAME='accu-static-operations-v27.1';
+const CACHE_NAME='accu-static-operations-v27.2';
 const STATIC_ASSETS=[
-  './','./index.html','./style.css','./app.js?v=27.1','./operations-v27.js?v=27.1','./backend.js?v=27.1','./splash-loader.css','./splash-loader.js?v=27.1',
+  './','./index.html','./style.css','./app.js?v=27.2','./operations-v27.js?v=27.2','./backend.js?v=27.2','./splash-loader.css','./splash-loader.js?v=27.2',
   './pharmacy-barcode.js','./pharmacy-58mm-receipt.js','./accu-logo.jpeg','./manifest.webmanifest',
   './icons/icon-192.png','./icons/icon-512.png','./sounds/notification.wav','./sounds/urgent.wav',
   './store.html','./store.css','./store.js'
@@ -12,7 +12,7 @@ self.addEventListener('fetch',event=>{
   const url=new URL(req.url);if(url.origin!==self.location.origin)return;
   const allowed=STATIC_ASSETS.some(asset=>new URL(asset,self.registration.scope).href===url.href);
   if(!allowed)return;
-  if(url.search==='?v=27.1'){
+  if(url.search==='?v=27.2'){
     event.respondWith(caches.open(CACHE_NAME).then(async cache=>{
       const cached=await cache.match(req);if(cached)return cached;
       const fresh=await fetch(req);if(fresh.ok)await cache.put(req,fresh.clone());return fresh;
